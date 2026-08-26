@@ -210,12 +210,10 @@ fn runScan(init: std.process.Init, w: *Io.Writer, opts: cli.Options) !void {
     if (opts.verbose > 0) {
         try printRatePlan(w, plan, false);
     }
-    // The gain sets the SNR scale, so always report it for a live radio — to stderr,
-    // keeping the stdout table clean for parsing.
-    if (opts.input == .freq) {
-        if (opts.gain) |g| try w.print("rtl-sca: gain {d:.1} dB", .{g}) else try w.writeAll("rtl-sca: gain auto");
-        try w.print(" · {d:.3} Msps\n", .{@as(f64, @floatFromInt(opts.rate_hz)) / 1e6});
-    }
+    // Source + radio params to stderr (the gain sets the SNR scale); the stdout
+    // table stays clean for parsing.
+    try printSource(w, opts);
+    try w.writeAll("\n");
     try w.flush();
 
     const cap: usize = opts.scan_seconds * @as(usize, @intFromFloat(fe.fs_mpx));
@@ -401,22 +399,26 @@ fn modName(m: cli.Mod) []const u8 {
     };
 }
 
-/// One-line startup summary for `play`/`rec`, to stderr regardless of -v. Shows the
-/// source and the params we feed a live radio (gain/rate, and ppm when set), then
-/// the subcarrier, demod, and *recovered audio bandwidth* — which for a subcarrier
-/// is half of --bw (the slot width), a common point of confusion.
-fn printSummary(w: *Io.Writer, opts: cli.Options, dest: []const u8) !void {
+/// Shared startup prefix: `rtl-sca: <source>` plus the live-radio params (gain, rate,
+/// ppm when set). Frequency prints in shortest form (89.9, not 89.900). No newline.
+fn printSource(w: *Io.Writer, opts: cli.Options) !void {
     try w.writeAll("rtl-sca: ");
     if (opts.remote) |hp| {
-        try w.print("{d:.1} MHz · remote {s}", .{ freqMhz(opts), hp });
+        try w.print("{d} MHz · remote {s}", .{ freqMhz(opts), hp });
         try printRadioParams(w, opts);
     } else switch (opts.input) {
         .file => |path| try w.writeAll(path),
         .freq => {
-            try w.print("{d:.1} MHz · dongle {d}", .{ freqMhz(opts), opts.device });
+            try w.print("{d} MHz · dongle {d}", .{ freqMhz(opts), opts.device });
             try printRadioParams(w, opts);
         },
     }
+}
+
+/// One-line startup summary for `play`/`rec`, printed to stderr regardless of `-v`.
+/// For a subcarrier, recovered audio bandwidth is half of `--bw` (the slot width).
+fn printSummary(w: *Io.Writer, opts: cli.Options, dest: []const u8) !void {
+    try printSource(w, opts);
 
     if (opts.sub_hz == 0)
         try w.writeAll(" · main channel")
