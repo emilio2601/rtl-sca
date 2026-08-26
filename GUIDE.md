@@ -1,9 +1,8 @@
-# rtl-sca — Guide
+# rtl-sca guide
 
-Detailed usage and operating notes. For a 30-second start, see the
-[README](README.md); for *why* the signal chain is built the way it is, see
-[`SPEC.md`](SPEC.md). Running `rtl-sca` with no command prints the terse flag list;
-this document is the prose behind it.
+Full usage and operating notes. See the [README](README.md) for a quick start and
+[`SPEC.md`](SPEC.md) for signal-chain background. Run `rtl-sca` with no command for
+the flag list.
 
 ## Commands
 
@@ -13,18 +12,12 @@ this document is the prose behind it.
   signals.
 
   Reading the table:
-  - **Strength (SNR)** is each component's level over the local noise floor — a
-    snapshot, not a fixed station property. Use it to rank targets (a 67 kHz SCA at
-    +31 dB vs +10 dB).
-  - **`0 kHz main program`** is the station-present anchor: a strong main channel with
-    *no 19 kHz pilot row* is a real **mono** station (e.g. a talk station), not a dead
-    channel. Stereo shows up as the **presence of the pilot row** — there's no separate
-    "stereo: yes/no" line.
-  - **The pilot vs the L−R.** The 19 kHz pilot is the *stable* stereo indicator (it's a
-    constant tone). The 38 kHz L−R strength is the *live stereo separation* — it's the
-    measured sideband energy, so it **drops to noise on mono program content** even
-    though the pilot stays put. A low L−R with a strong pilot means "stereo station,
-    mono content right now," not a fault.
+
+  - **Strength (SNR)** is relative to the local noise floor and varies with reception.
+  - A strong **`0 kHz main program`** row without a 19 kHz pilot indicates a mono
+    station.
+  - The **19 kHz pilot** indicates stereo transmission. The **38 kHz L−R** row measures
+    current stereo content and may fall to the noise floor during mono programming.
 
   ```
   $ rtl-sca scan 89.9M
@@ -35,73 +28,68 @@ this document is the prose behind it.
    57 kHz  data     ~ 3.1 kHz    12 dB  data subcarrier (RDS)
    67 kHz  fm       ~ 0.9 kHz    31 dB  audio SCA
   ```
-- **`play <input> --sub HZ`** — demodulate one subcarrier and play it live out the
-  default audio device. Runs until Ctrl-C.
-- **`rec <input> --sub HZ -o FILE`** — same chain, written to a 16-bit mono WAV
-  instead of the speakers. Ctrl-C finalizes the file.
+
+- **`play <input> --sub HZ`** demodulates one subcarrier through the default audio
+  device. It runs until Ctrl-C.
+- **`rec <input> --sub HZ -o FILE`** writes the same output to a 16-bit mono WAV.
+  Ctrl-C finalizes the file.
 
 ## Sources
 
-`<input>` is auto-detected:
+`<input>` is a frequency or an IQ file path:
 
-- **Local RTL-SDR** (default) — give a frequency (`89.9M`, `89900000`). `--device N`
-  selects among multiple dongles.
-- **`rtl_tcp` server** — add `--remote host[:port]`; `<input>` is then the tune
-  frequency. The host may be a literal IP (`192.168.1.50`) or a name resolved through
-  the OS (DNS, `/etc/hosts`, mDNS); the port defaults to rtl_tcp's `1234`. Start the
-  server with `rtl_tcp -a 0.0.0.0 -f <freq> -s 1024000`. **One client at a time** (see
-  Operating notes).
-- **Recorded IQ file** — any path that isn't a frequency (`capture.cu8`, `.cs16`).
-  `--source PATH` forces the file interpretation (for a file whose name looks like a
-  frequency).
+- **Local RTL-SDR** (default): pass a frequency (`89.9M`, `89900000`). `--device N`
+  selects a dongle.
+- **`rtl_tcp` server**: add `--remote host[:port]` to a frequency input. The port
+  defaults to `1234`; hostnames use OS resolution. Start the server with
+  `rtl_tcp -a 0.0.0.0 -f <freq> -s 1024000`. `rtl_tcp` accepts one client at a time.
+- **Recorded IQ file**: pass a path such as `capture.cu8` or `capture.cs16`.
+  `--source PATH` forces file interpretation when a path looks like a frequency.
 
 Radio-only flags (`--gain`, `--ppm`, `--device`, `--remote`) are an error with a file
 source.
 
 ## Subcarriers & bandwidth
 
-- **`--sub HZ`** — the subcarrier center. Common SCAs sit at **67 kHz** and **92 kHz**;
+- **`--sub HZ`** sets the subcarrier center. Common SCAs sit at **67 kHz** and **92 kHz**;
   the 57 kHz slot is RDS (data), the 38 kHz slot is the stereo L−R. `--sub 0` selects
   the **main program channel**.
-- **`--bw HZ`** — the *unique* bandwidth recovered, and the semantics differ by slot:
+- **`--bw HZ`** sets the recovered bandwidth. Its meaning depends on the channel:
+
   - For a **subcarrier**, `--bw` is the **slot width** (±bw/2 around the slot). So
-    `--bw 8k` at 67 kHz isolates a 8 kHz-wide slot and recovers **~4 kHz of audio**.
-    To get more audio you widen the slot: a DSB-SC L−R that occupies ±15 kHz needs
+    `--bw 8k` at 67 kHz isolates an 8 kHz-wide slot and recovers **~4 kHz of audio**.
+    A DSB-SC L−R signal occupying ±15 kHz needs
     `--bw 30k`.
   - For the **main channel** (`--sub 0`), `--bw` is the **audio width** directly
     (`--bw 15k` → 15 kHz of mono audio).
   - The `play`/`rec` startup line prints the recovered audio bandwidth
-    (`slot 8 kHz (audio ≤4.0 kHz)`) so you can see which you got.
+    (`slot 8 kHz (audio ≤4.0 kHz)`).
 - **Main channel (`--sub 0`)** recovers mono L+R audio without a second demodulation
   stage. Use it to verify reception before decoding a weak subcarrier:
   `--bw 15k --deemph 75us`. Stereo decoding is out of scope.
 
 ## Demodulation
 
-- **`--mod MODE`** (default `fm`):
-  - `fm` — narrowband FM. Most audio SCAs and the main channel.
-  - `am-env` — envelope (incoherent) AM, for a carrier-present AM subcarrier.
-  - `am-coherent` — synchronous AM via a Costas loop, for **suppressed-carrier
+- **`--mod MODE`** selects the demodulator (default `fm`):
+
+  - `fm`: narrowband FM for most audio SCAs and the main channel.
+  - `am-env`: envelope AM for a carrier-present AM subcarrier.
+  - `am-coherent`: synchronous AM via a Costas loop for **suppressed-carrier
     DSB-SC** (the 38 kHz L−R, some SCAs). See the lock notes below.
-- **`--deemph TAU`** — de-emphasis time constant, undoing the transmitter's
-  pre-emphasis. It's a *continuous* value, not a fixed set: any number with an
-  optional `us` suffix, or `off`. Standard values: **`150us`** (SCA, the default),
+- **`--deemph TAU`** sets the de-emphasis time constant. It accepts any number with
+  an optional `us` suffix, or `off`. Standard values: **`150us`** (SCA, the default),
   **`75us`** (US main channel), **`50us`** (EU main channel).
 
 ## Output
 
-- **`--audio-rate HZ`** — output sample rate; a rational resampler bridges the
-  internal content rate to it. Live `play` defaults to the audio device's native
-  rate (so our resampler owns the conversion, not the OS mixer); `rec` and files
-  default to 48 kHz.
-- **`--rate HZ`** — the RTL-SDR / recording IQ rate (default `1.024M`). Also applies
-  to a file source (the recording's IQ rate).
-- **`-o FILE`** (`rec`) — output WAV path. **`-o -`** streams the WAV to stdout; since
-  a pipe isn't seekable, the header advertises an unknown length and players read to
-  EOF.
-- **Streams.** All diagnostics — the startup summary, errors, the rate plan, the
-  `-v`/`-vv` lines — go to **stderr**. The `scan` results table and a `rec -o -` WAV
-  go to **stdout**. So results pipe/redirect cleanly while diagnostics stay visible:
+- **`--audio-rate HZ`** sets the output sample rate. Live `play` defaults to the audio
+  device's native rate; `rec` and file input default to 48 kHz.
+- **`--rate HZ`** sets the RTL-SDR or recording IQ rate (default `1.024M`).
+- **`-o FILE`** sets the `rec` output path. **`-o -`** streams a WAV with an
+  unknown-length header to stdout.
+- **Streams:** diagnostics go to **stderr**. The `scan` table and `rec -o -` WAV go to
+  **stdout**.
+
   ```sh
   rtl-sca scan 89.9M > slots.txt
   rtl-sca rec 89.9M --sub 67k -o - | aplay
@@ -109,75 +97,71 @@ source.
 
 ## Diagnostics (`-v` / `-vv`)
 
-`play`/`rec` always print a one-line **startup summary** to stderr (regardless of
-`-v`): the source, the radio params fed to it, the demod, the recovered audio
-bandwidth, and the destination.
+`play` and `rec` write a one-line startup summary to stderr.
 
 `-v` adds, at exit:
+
 - a **health** line with DSP speed, USB sample drops, and audio underruns;
 - a **signal** line with front-end level and clipping, Costas lock and carrier offset
   Δf for `am-coherent`, and output level and clipping.
 
 In `scan`, `-v` also prints the rate plan and per-slot classifier metrics.
 
-`-vv` logs the health + signal lines **live** (~every 2 s), each windowed to that
-interval (so a value reflects "now", not a lifetime average); the plumbing totals
-stay cumulative.
+`-vv` logs the health and signal lines about every two seconds. Signal values cover
+the current interval; stream totals remain cumulative.
 
 **Reading the signal line:**
-- **input clip %** is the front-end overload indicator. High → gain too high (the ADC
-  is railing); ~0 with a very low level → gain too low. The input *dBFS* pins at
-  `0.0` whenever *any* sample rails, so trust the **clip %**, not the peak.
-- **output clip %** should be ~0 — the output gains are deviation-matched so peaks
-  land just under full scale. Sustained output clipping means over-deviation or a
-  real front-end overload.
-- **lock / Δf** (am-coherent only): `lock` → 1 and `Δf` → ~0 Hz when the Costas loop
-  catches the suppressed carrier; `lock` ≈ 0 with a large `Δf` means it's hunting.
+
+- **input clip %** indicates front-end overload. High values mean the gain is too high;
+  near-zero clipping with a low level means the gain is too low. Input *dBFS* pins at
+  `0.0` when any sample rails, so use **clip %** to assess overload.
+- **output clip %** should remain near zero. Sustained clipping indicates
+  over-deviation or front-end overload.
+- **lock / Δf** (`am-coherent`): a locked signal approaches `lock` 1 and `Δf` 0 Hz.
+  `lock` near 0 with a large `Δf` indicates that the loop is searching.
 
 ## Operating notes
 
 ### Gain & overload
-Gain is manual via `--gain DB`, and the default is **0 dB** — a deliberate floor.
-The RTL tuner's AGC is poor (it pumps with signal level and makes readings
-irreproducible), so it's opt-in via `--gain auto` rather than the default. At 0 dB
-only strong signals clear the noise, so **dial the gain up** for weak subcarriers
-(the gain is printed in the output). A strong local station can overload the
-front-end badly the other way — e.g. a station that clips **84 %** of input samples
-at gain 30 can be clean at gain 7. Watch the `-v` **input clip %** and drop the gain
-until it's ~0. Because the input dBFS saturates at `0.0` the moment anything rails,
-the clip % is the real overload signal.
+
+Manual gain defaults to **0 dB**. Increase `--gain DB` for weak subcarriers. For an
+overloaded station, reduce it until `-v` reports input clipping near zero. Input dBFS
+pins at `0.0` when any sample rails, so use **input clip %** to judge overload.
+`--gain auto` enables the RTL tuner's AGC, which can pump with signal level and make
+readings inconsistent.
 
 ### Output level
+
 Output gain is based on the configured main-channel deviation; subcarrier gain remains
 fixed. The WAV/audio clamp handles rare over-deviation. Voice and music may have RMS
 levels about 13 dB below their peaks, which is normal.
 
-Main-channel scaling defaults to **±75 kHz broadcast FM deviation**. For narrowband FM,
-such as NOAA weather radio, use **`--deviation 5k`**; otherwise the output is about
-24 dB quieter. This flag applies only to `--sub 0`; SCA scaling is unchanged.
+Main-channel scaling defaults to **±75 kHz broadcast FM deviation**. A 5 kHz signal is
+about 24 dB quieter at that setting. For narrowband FM such as NOAA weather radio, use
+**`--deviation 5k`**. This flag applies only to `--sub 0`; SCA scaling is unchanged.
 
 ### Tune-in transient
-The first ~0.3 s after a live (re)tune is front-end overload while the tuner PLL and
-gain settle — the discriminator outputs garbage (measured: input clip 60 %→0 over
-~180 ms). rtl-sca **drops** that window on live sources, so a recording starts at the
-first real audio with no leading silence. A *later* overload is deliberately left
-audible — it's a real problem worth hearing, and the input clip % surfaces it.
+
+rtl-sca drops the first 0.3 seconds of live input while the tuner PLL and gain settle.
+Measured input clipping falls from 60% to zero over about 180 ms. Later overload
+remains audible and appears in **input clip %**.
 
 ### Stereo L−R (am-coherent)
-The 38 kHz L−R is DSB-SC and only exists when the program has stereo separation — it
-**vanishes during mono content**, leaving the Costas loop nothing to lock to (`lock`
-≈ 0, `Δf` wanders). When real stereo is present and the front-end isn't overloading,
-it locks cleanly (`lock` ~0.7, `Δf` ~0 Hz). It's a blind Costas loop, not a
-pilot-regenerated 38 kHz, so it works best on strong, continuously-stereo signals.
-Stereo decode is otherwise out of scope.
+
+The 38 kHz L−R DSB-SC signal disappears during mono content, leaving the Costas loop
+without a lock target (`lock` near 0, `Δf` wanders). With stereo content and no
+front-end overload, typical readings are `lock` ~0.7 and `Δf` ~0 Hz. The blind Costas
+loop works best on strong signals with continuous stereo content.
 
 ### rtl_tcp behavior
+
 `rtl_tcp` accepts **one client at a time** and streams a fresh connection at real time.
 If the client stalls, the server buffers an effectively unbounded backlog. After `rec`
 resumes, it may process that backlog at about 5× real time; `play` remains paced by the
 audio device. A disconnect finalizes the recording and exits successfully.
 
 ### Error messages
-Runtime errors state the operation and the concrete identifier, nothing more:
+
+Runtime errors include the operation and relevant identifier:
 `connection refused: pi4:1234`, `could not resolve host: pi4`, `input file not found:
 capture.cu8`, `lost the rtl_tcp stream from pi4:1234`.

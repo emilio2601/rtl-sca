@@ -15,10 +15,6 @@ a selected FM/AM subcarrier, and plays or records the result.
 - **`play`** demodulates a chosen subcarrier and plays it live out the speakers.
 - **`rec`** writes the demodulated audio to a WAV.
 
-Each command accepts a **local RTL-SDR** frequency, an **`rtl_tcp`** server, or a
-**recorded IQ file**. Drop-free, real-time decoding of a live 67 kHz SCA has been
-verified on macOS and a Raspberry Pi 4.
-
 ## Requirements
 
 - **Zig 0.16+** — macOS: `brew install zig`.
@@ -26,11 +22,10 @@ verified on macOS and a Raspberry Pi 4.
   - macOS: `brew install librtlsdr`
   - Debian / Raspberry Pi OS: `apt install librtlsdr-dev` (or build from source)
   - Found on the default search path on Linux; via `brew --prefix` on macOS.
-- libc, plus the CoreAudio/AudioToolbox frameworks on macOS for live playback (wired
-  automatically in `build.zig`). [miniaudio](https://miniaud.io) is fetched by the
-  package manager (`build.zig.zon`) — nothing to install.
-- An **RTL-SDR dongle** for live use; files need no hardware. To drive a radio on
-  another host, run `rtl_tcp -a 0.0.0.0 -f <freq> -s 1024000` there and pass `--remote`.
+- libc. Live playback uses [miniaudio](https://miniaud.io), fetched through
+  `build.zig.zon`. macOS also links CoreAudio and AudioToolbox.
+- An **RTL-SDR dongle** for local live input. For a remote radio, run
+  `rtl_tcp -a 0.0.0.0 -f <freq> -s 1024000` on its host and pass `--remote`.
 
 ## Build
 
@@ -46,9 +41,9 @@ zig build run -- scan 89.9M
 rtl-sca <command> <input> [flags]
 ```
 
-`<input>` auto-detects: a frequency (`89.9M`, `89900000`) tunes a radio — local by
-default, or an `rtl_tcp` server with `--remote`; anything else is a recorded IQ file.
-Live commands run until Ctrl-C (which finalizes the WAV).
+`<input>` is a frequency (`89.9M`, `89900000`) or an IQ file path. Frequency input uses
+the local dongle by default; `--remote` selects an `rtl_tcp` server. Live commands run
+until Ctrl-C, which finalizes the WAV.
 
 ```sh
 rtl-sca scan 89.9M                                      # survey a station's MPX for subcarriers
@@ -72,18 +67,16 @@ rtl-sca play 89.9M --remote raspberrypi.local --sub 67k # drive a remote radio o
 | `-o FILE` | output WAV path (`rec`); `-` streams to stdout | — |
 | `-v`, `-vv` | diagnostics to stderr | off |
 
-Run `rtl-sca` with no command for the full flag list. **See [GUIDE.md](GUIDE.md)** for
-the details — bandwidth semantics, de-emphasis, output streams, diagnostics, and
-operating notes (gain/overload, the tune-in transient, rtl_tcp behavior).
+Run `rtl-sca` with no command for the full flag list. See [GUIDE.md](GUIDE.md) for the
+full usage reference and operating notes.
 
 ## Project layout
 
 - `src/main.zig` — entry point; wires the CLI to the pipeline.
 - `src/cli.zig` — argument and subcommand parsing.
 - [`GUIDE.md`](GUIDE.md) — full usage reference and operating notes.
-- [`SPEC.md`](SPEC.md) — original design notes & signal-chain reference (Carson
-  bandwidth, de-emphasis, the rate chain). The shipped code is now authoritative;
-  kept for DSP background and rationale.
+- [`SPEC.md`](SPEC.md) — signal-chain reference and original design notes (Carson
+  bandwidth, de-emphasis, the rate chain).
 - `CLAUDE.md` — conventions for working in this repo (incl. Zig 0.16 notes).
 
 ## License
