@@ -3,11 +3,10 @@
 A command-line tool to detect, demodulate, and play back FM broadcast **subcarriers**
 (SCA) from an RTL-SDR. Written in Zig.
 
-US FM stations carry more than the stereo program: above the audible 0–53 kHz region,
-the composite MPX baseband often hides narrowband audio subcarriers — commonly at
-**67 kHz** and **92 kHz** (reading services for the blind, background music, niche
-broadcasts). `rtl-sca` recovers the FM main carrier, reaches into a chosen subcarrier
-slot, demodulates it (FM or AM), and plays it back or writes a WAV.
+FM broadcast MPX contains the audible stereo program from 0–53 kHz and may also carry
+narrowband audio subcarriers at **67 kHz** or **92 kHz** for services such as radio
+reading and background music. `rtl-sca` scans the MPX, demodulates the main program or
+a selected FM/AM subcarrier, and plays or records the result.
 
 ## What it does
 
@@ -16,10 +15,9 @@ slot, demodulates it (FM or AM), and plays it back or writes a WAV.
 - **`play`** demodulates a chosen subcarrier and plays it live out the speakers.
 - **`rec`** writes the demodulated audio to a WAV.
 
-Each command reads from a **local RTL-SDR** (just give a frequency), an **`rtl_tcp`**
-network server, or a **recorded IQ file**. Verified over the air on both macOS and a
-Raspberry Pi 4 — a blind band sweep + `scan` locates a live 67 kHz SCA, which `play`
-and `rec` then decode to intelligible audio, drop-free in real time.
+Each command accepts a **local RTL-SDR** frequency, an **`rtl_tcp`** server, or a
+**recorded IQ file**. Drop-free, real-time decoding of a live 67 kHz SCA has been
+verified on macOS and a Raspberry Pi 4.
 
 ## Requirements
 

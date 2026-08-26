@@ -265,7 +265,7 @@ pub fn errorText(err: Error) []const u8 {
         error.BadPpm => "invalid --ppm (expected an integer)",
         error.RadioFlagWithFile => "radio-only flag (--gain/--ppm/--device/--remote) used with a file source",
         error.MissingOutput => "rec requires -o <file.wav>",
-        error.LowTuneFreq => "tune frequency too low — frequencies are in Hz; add a k/M/G suffix (e.g. 89.9M)",
+        error.LowTuneFreq => "tune frequency too low. Frequencies are in Hz; add a k/M/G suffix (e.g. 89.9M)",
         error.BadScanSeconds => "invalid --scan-seconds (expected an integer 1–300)",
         error.BadDeviation => "invalid --deviation (expected a nonzero frequency like 5k or 75000)",
     };
@@ -287,7 +287,8 @@ pub fn reportError(w: *std.Io.Writer, err: Error, diag: Diag) std.Io.Writer.Erro
         error.BadGain => try w.print("invalid '{s}' for --gain", .{diag.token}),
         error.BadDevice => try w.print("invalid '{s}' for --device (expected an integer index)", .{diag.token}),
         error.BadPpm => try w.print("invalid '{s}' for --ppm (expected an integer)", .{diag.token}),
-        error.LowTuneFreq => try w.print("tune frequency '{s}' is too low for a radio — frequencies are in Hz; add a k/M/G suffix (e.g. 89.9M)", .{diag.token}),
+        error.BadDeviation => try w.print("invalid '{s}' for --deviation (expected a nonzero frequency like 5k or 75000)", .{diag.token}),
+        error.LowTuneFreq => try w.print("tune frequency '{s}' is too low for a radio. Frequencies are in Hz; add a k/M/G suffix (e.g. 89.9M)", .{diag.token}),
         else => try w.writeAll(errorText(err)),
     }
 }

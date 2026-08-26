@@ -7,14 +7,10 @@ this document is the prose behind it.
 
 ## Commands
 
-- **`scan <input>`** — survey the FM MPX baseband and print a **uniform inventory** of
-  every component as a table row (center · type · bandwidth · strength · role): the
-  0 kHz main program (L+R), the 19 kHz pilot, the 38 kHz stereo L−R, 57 kHz RDS, and
-  any 67/92 kHz audio SCAs. Use it to find what a station carries before decoding. The
-  table goes to **stdout**; reads ~4 s and exits. **`--scan-seconds N`** lengthens the
-  integration window — a 4 s snapshot can miss an *intermittent* or fading SCA (one
-  that comes and goes with reception), so reach for `--scan-seconds 20`+ on weak or
-  reception-limited stations where a subcarrier may be up only part of the time.
+- **`scan <input>`** prints one row per detected MPX component, including the main
+  program, stereo components, RDS, and audio SCAs. The table goes to **stdout** after
+  about four seconds. Use `--scan-seconds 20` or longer for intermittent or fading
+  signals.
 
   Reading the table:
   - **Strength (SNR)** is each component's level over the local noise floor — a
@@ -76,10 +72,9 @@ source.
     (`--bw 15k` → 15 kHz of mono audio).
   - The `play`/`rec` startup line prints the recovered audio bandwidth
     (`slot 8 kHz (audio ≤4.0 kHz)`) so you can see which you got.
-- **Main channel (`--sub 0`)** recovers normal mono FM (L+R) from the 0 Hz baseband —
-  no NCO, no second demod. It's a validation/utility mode: if the program is audible,
-  the front-end and FM demod are proven before you chase a weak subcarrier. Use
-  `--bw 15k --deemph 75us`. Mono only; stereo (L−R) decode is out of scope.
+- **Main channel (`--sub 0`)** recovers mono L+R audio without a second demodulation
+  stage. Use it to verify reception before decoding a weak subcarrier:
+  `--bw 15k --deemph 75us`. Stereo decoding is out of scope.
 
 ## Demodulation
 
@@ -119,10 +114,9 @@ source.
 bandwidth, and the destination.
 
 `-v` adds, at exit:
-- a **health** line — DSP speed vs. real time, USB sample drops, audio underruns
-  (the "is the plumbing flowing?" view);
-- a **signal** line — front-end level + clip %, Costas lock + carrier offset Δf (for
-  `am-coherent`), output level + clip % (the "is the signal good?" view).
+- a **health** line with DSP speed, USB sample drops, and audio underruns;
+- a **signal** line with front-end level and clipping, Costas lock and carrier offset
+  Δf for `am-coherent`, and output level and clipping.
 
 In `scan`, `-v` also prints the rate plan and per-slot classifier metrics.
 
@@ -178,14 +172,10 @@ pilot-regenerated 38 kHz, so it works best on strong, continuously-stereo signal
 Stereo decode is otherwise out of scope.
 
 ### rtl_tcp behavior
-`rtl_tcp` serves **one client at a time**, and a fresh connection streams at real
-time. If the client *stalls*, the server buffers the backlog (effectively unbounded
-— an 18 s stall buffers ~18 s), and the client drains it at ~5× real time on resume.
-`play` is self-limiting (paced by the audio device through a small ring, so it
-backpressures the socket and can't run ahead); `rec` has no real-time consumer, so
-after a stall it drains the buffered — and now slightly stale — audio as fast as the
-DSP runs. A mid-stream disconnect (server restart, network blip) is treated as a
-clean end of stream: the recording is finalized and the program exits 0.
+`rtl_tcp` accepts **one client at a time** and streams a fresh connection at real time.
+If the client stalls, the server buffers an effectively unbounded backlog. After `rec`
+resumes, it may process that backlog at about 5× real time; `play` remains paced by the
+audio device. A disconnect finalizes the recording and exits successfully.
 
 ### Error messages
 Runtime errors state the operation and the concrete identifier, nothing more:

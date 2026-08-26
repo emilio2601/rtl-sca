@@ -13,7 +13,7 @@ const complex = @import("complex.zig");
 const build_options = @import("build_options");
 
 const usage =
-    \\rtl-sca — FM SCA subcarrier decoder
+    \\rtl-sca: FM SCA subcarrier decoder
     \\
     \\usage:
     \\  rtl-sca <command> <input> [flags]
@@ -34,9 +34,9 @@ const usage =
     \\  --bw HZ           bandwidth to recover: audio for --sub 0, slot for a
     \\                    subcarrier (e.g. 15k main, 8k SCA; default 8k)
     \\  --mod MODE        demodulator (default fm):
-    \\                      fm           narrowband FM — most SCAs, the main channel
-    \\                      am-env       envelope AM — a carrier is present
-    \\                      am-coherent  synchronous AM — suppressed-carrier DSB-SC
+    \\                      fm           narrowband FM; most SCAs and the main channel
+    \\                      am-env       envelope AM; carrier present
+    \\                      am-coherent  synchronous AM; suppressed-carrier DSB-SC
     \\  --deemph TAU      de-emphasis time constant, e.g. 120us; off=none
     \\                    (default 150us SCA; 75us US, 50us EU main channel)
     \\  --rate HZ         RTL sample rate (default 1.024M)
