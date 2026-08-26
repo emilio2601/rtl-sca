@@ -41,6 +41,8 @@ const usage =
     \\                    (default 150us SCA; 75us US, 50us EU main channel)
     \\  --rate HZ         RTL sample rate (default 1.024M)
     \\  --audio-rate HZ   audio output rate (default 48k; e.g. 16k for small files)
+    \\  --deviation HZ    peak FM deviation used to scale --sub 0 (default 75k;
+    \\                    use ~5k for narrowband FM such as weather radio)
     \\  --scan-seconds N  scan integration window, seconds (default 4; longer finds fading SCAs)
     \\  --gain DB|auto    tuner gain in dB, or 'auto' for AGC (default 0)
     \\  --device N        USB dongle index (default 0)
@@ -421,7 +423,7 @@ fn printSummary(w: *Io.Writer, opts: cli.Options, dest: []const u8) !void {
     try printSource(w, opts);
 
     if (opts.sub_hz == 0)
-        try w.writeAll(" · main channel")
+        try w.print(" · main channel · {d:.0} kHz dev", .{khz(opts.deviation_hz)})
     else
         try w.print(" · sub {d:.0} kHz", .{khz(opts.sub_hz)});
 

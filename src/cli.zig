@@ -33,6 +33,7 @@ pub const Options = struct {
     out: ?[]const u8 = null,
     verbose: u8 = 0, // -v count: 0 normal, 1 per-slot classifier metrics (scan)
     scan_seconds: u32 = 4, // `scan` integration window; longer catches intermittent/fading SCAs
+    deviation_hz: u32 = 75_000, // peak FM deviation used to scale the main channel; 75k broadcast, ~5k narrowband
 };
 
 pub const Error = error{
@@ -51,6 +52,7 @@ pub const Error = error{
     MissingOutput,
     LowTuneFreq,
     BadScanSeconds,
+    BadDeviation,
 };
 
 /// Below this, a tune frequency is almost certainly a missing suffix (`89.9` parses
@@ -120,6 +122,13 @@ pub fn parseWithDiag(args: []const [:0]const u8, diag: *Diag) Error!Options {
                 o.mod = parseMod(try value(args, &i, inline_val, diag)) orelse return error.BadMod;
             } else if (std.mem.eql(u8, name, "--deemph")) {
                 o.deemph_us = parseDeemph(try value(args, &i, inline_val, diag)) catch return error.BadDeemph;
+            } else if (std.mem.eql(u8, name, "--deviation")) {
+                const v = try value(args, &i, inline_val, diag);
+                o.deviation_hz = parseFreq(v) catch return error.BadDeviation;
+                if (o.deviation_hz == 0) {
+                    diag.token = v;
+                    return error.BadDeviation;
+                }
             } else if (std.mem.eql(u8, name, "--gain")) {
                 const v = try value(args, &i, inline_val, diag);
                 o.gain = if (std.mem.eql(u8, v, "auto")) null else std.fmt.parseFloat(f32, v) catch return error.BadGain;
@@ -258,6 +267,7 @@ pub fn errorText(err: Error) []const u8 {
         error.MissingOutput => "rec requires -o <file.wav>",
         error.LowTuneFreq => "tune frequency too low — frequencies are in Hz; add a k/M/G suffix (e.g. 89.9M)",
         error.BadScanSeconds => "invalid --scan-seconds (expected an integer 1–300)",
+        error.BadDeviation => "invalid --deviation (expected a nonzero frequency like 5k or 75000)",
     };
 }
 
@@ -364,6 +374,12 @@ test "gain: default is 0 dB manual, and `auto` opts into AGC" {
 
     const auto = try parse(&[_][:0]const u8{ "rtl-sca", "play", "89.9M", "--gain", "auto" });
     try testing.expectEqual(@as(?f32, null), auto.gain); // null = AGC
+}
+
+test "deviation: default 75k, parses suffixes, rejects 0" {
+    try testing.expectEqual(@as(u32, 75_000), (try parse(&[_][:0]const u8{ "rtl-sca", "play", "162.55M", "--sub", "0" })).deviation_hz);
+    try testing.expectEqual(@as(u32, 5_000), (try parse(&[_][:0]const u8{ "rtl-sca", "play", "162.55M", "--sub", "0", "--deviation", "5k" })).deviation_hz);
+    try testing.expectError(error.BadDeviation, parse(&[_][:0]const u8{ "rtl-sca", "play", "162.55M", "--deviation", "0" }));
 }
 
 test "scan-seconds: default 4, parses, and rejects 0 / out-of-range" {

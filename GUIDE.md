@@ -154,10 +154,13 @@ until it's ~0. Because the input dBFS saturates at `0.0` the moment anything rai
 the clip % is the real overload signal.
 
 ### Output level
-Output gains are deviation-matched (main channel ≈ unity, subcarrier ≈ 0.5) so the
-discriminator's radian-valued output lands just under ±1; the WAV/audio clamp is a
-safety net for rare over-deviation. Voice/music has a ~13 dB crest factor, so a low
-RMS with peaks near full scale is normal.
+Output gain is based on the configured main-channel deviation; subcarrier gain remains
+fixed. The WAV/audio clamp handles rare over-deviation. Voice and music may have RMS
+levels about 13 dB below their peaks, which is normal.
+
+Main-channel scaling defaults to **±75 kHz broadcast FM deviation**. For narrowband FM,
+such as NOAA weather radio, use **`--deviation 5k`**; otherwise the output is about
+24 dB quieter. This flag applies only to `--sub 0`; SCA scaling is unchanged.
 
 ### Tune-in transient
 The first ~0.3 s after a live (re)tune is front-end overload while the tuner PLL and

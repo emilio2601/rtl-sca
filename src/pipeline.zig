@@ -94,13 +94,13 @@ pub const Pipeline = struct {
         self.deemph = Deemph.init(opts.deemph_us, plan.fs_chan);
         const cutoff_rs = 0.45 * @min(plan.fs_chan, @as(f64, @floatFromInt(plan.fs_audio)));
         self.resampler = try Resampler.build(a, plan.fs_chan, plan.resamp.l, plan.resamp.m, cutoff_rs);
-        // Deviation-matched output scaling (GNU Radio convention, gain ∝ fs/Δf): the
-        // discriminator emits radians, bounded by the channel. An SCA slot peaks at
-        // ≈2π·(bw/2)/fs_chan ≈ 2.5 rad worst case (~1.9 typical), so 0.5 lands it just
-        // under ±1. The main channel is the raw MPX mono, whose peak deviation maps to
-        // ≈2π·75k/fs_demod ≈ 0.9 rad, so unity gain already lands it near full scale.
-        // The WAV/audio clamp catches rare over-deviation and FM clicks.
-        self.audio_gain = if (opts.sub_hz == 0) 1.0 else 0.5;
+        // The discriminator emits radians/sample, so main-channel gain is
+        // fs_demod/(2π·Δf). Subcarriers are demodulated later at fs_chan and retain
+        // their established 0.5 gain. The output sink clamps rare over-deviation.
+        self.audio_gain = if (opts.sub_hz == 0)
+            @floatCast(plan.fs_demod / (2.0 * std.math.pi * @as(f64, @floatFromInt(opts.deviation_hz))))
+        else
+            0.5;
         self.plan = plan;
         self.fs_audio = plan.fs_audio;
 
@@ -277,6 +277,29 @@ test "non-divisible rate now resamples instead of being rejected" {
     try p.init(testing.allocator, o);
     defer p.deinit();
     try testing.expectEqual(@as(u32, 16_000), p.fs_audio);
+}
+
+test "main-channel gain follows deviation while subcarrier gain stays fixed" {
+    var broadcast: Pipeline = undefined;
+    try broadcast.init(testing.allocator, testOpts(0, 15000));
+    const broadcast_gain = broadcast.audio_gain;
+    broadcast.deinit();
+
+    var narrow_opts = testOpts(0, 15000);
+    narrow_opts.deviation_hz = 5_000;
+    var narrow: Pipeline = undefined;
+    try narrow.init(testing.allocator, narrow_opts);
+    const narrow_gain = narrow.audio_gain;
+    narrow.deinit();
+    try testing.expectApproxEqRel(broadcast_gain * 15.0, narrow_gain, 1e-6);
+
+    var sca_opts = testOpts(67000, 8000);
+    sca_opts.deviation_hz = 5_000;
+    var sca: Pipeline = undefined;
+    try sca.init(testing.allocator, sca_opts);
+    const sca_gain = sca.audio_gain;
+    sca.deinit();
+    try testing.expectEqual(@as(f32, 0.5), sca_gain);
 }
 
 test "integration: full chain recovers a 1 kHz tone through a 67 kHz SCA" {

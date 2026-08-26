@@ -70,6 +70,7 @@ rtl-sca play 89.9M --remote raspberrypi.local --sub 67k # drive a remote radio o
 | `--remote H[:PORT]` | tune over an `rtl_tcp` server (IP or hostname) | — |
 | `--gain DB` \| `auto` | tuner gain in dB, or `auto` for AGC (radio only) | `0` |
 | `--scan-seconds N` | `scan` integration window (longer catches fading SCAs) | `4` |
+| `--deviation HZ` | peak FM deviation used to scale `--sub 0` (`5k` for narrowband FM) | `75k` |
 | `-o FILE` | output WAV path (`rec`); `-` streams to stdout | — |
 | `-v`, `-vv` | diagnostics to stderr | off |
 
