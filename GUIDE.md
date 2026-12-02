@@ -119,9 +119,17 @@ In `scan`, `-v` also prints the rate plan and per-slot classifier metrics.
 `-vv` logs the health and signal lines about every two seconds. Signal values cover
 the current interval. For example, `queues: IQ 0 ms, audio 275 ms` shows the
 duration of unread IQ and decoded audio waiting to play on the client. An empty TCP queue is normal between arrivals.
-The remote server does not report its USB ring or drops. The exit summary includes
-cumulative TCP IQ bytes and the longest block read. Underruns count audio callbacks
-that ran short since playback started.
+`underruns` counts playback gaps since startup, once per interruption. The remote
+server does not report its USB ring or drops. The exit summary includes cumulative
+TCP IQ bytes, the longest block read, and playback catch-up skips and their duration.
+
+Remote playback starts with 80 ms of audio. An underrun raises the refill target
+to 160 ms, then 250 ms on another gap. Each ten seconds of uninterrupted playback
+lowers the refill target by one step. Audio plays at its normal rate. When more
+than 500 ms of decoded audio is queued during live remote playback, the player skips
+to the current target with a 5 ms crossfade. These skips have their own counter.
+Recordings preserve every received sample past the tune-in window. Local playback
+uses a fixed 50 ms target.
 
 **Reading the signal line:**
 

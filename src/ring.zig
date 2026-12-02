@@ -35,6 +35,22 @@ pub const Ring = struct {
         return n;
     }
 
+    /// Consumer only. Blend the old and new playheads before releasing stale
+    /// frames to the producer, so it cannot overwrite either side of the fade.
+    pub fn skipWithFade(self: *Ring, skip: usize, fade_frames: usize) void {
+        const head = self.head.load(.monotonic);
+        const used_frames = self.tail.load(.acquire) -% head;
+        std.debug.assert(skip <= used_frames);
+        const fade = @min(fade_frames, skip, used_frames - skip);
+        for (0..fade) |i| {
+            const next = &self.buf[(head +% skip +% i) & self.mask];
+            const old = self.buf[(head +% i) & self.mask];
+            const mix = @as(f32, @floatFromInt(i + 1)) / @as(f32, @floatFromInt(fade));
+            next.* = old + (next.* - old) * mix;
+        }
+        self.head.store(head +% skip, .release);
+    }
+
     /// Producer: write up to `samples.len`, return the count actually written
     /// (less than len when the ring is full). Non-blocking; the caller paces.
     pub fn tryPush(self: *Ring, samples: []const f32) usize {

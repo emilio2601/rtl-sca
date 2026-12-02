@@ -80,19 +80,27 @@ pub const AudioSink = struct {
     handle: *audio.sca_audio,
     ring: *Ring,
     running: *const Running,
-    underruns: std.atomic.Value(u64), // audio callbacks that hit an empty ring
-    primed: std.atomic.Value(bool), // false until the ring first fills to prime_frames
-    prime_frames: usize, // initial cushion before playback starts (avoids startup underruns)
+    underruns: std.atomic.Value(u64) = .init(0),
+    draining: std.atomic.Value(bool) = .init(false),
+    sample_rate: u32,
+    remote: bool,
+    // The following state belongs to the audio callback. Skip totals are
+    // read only after the device has stopped.
+    target_ms: u32,
+    buffering: bool = true,
+    stable_frames: u64 = 0,
+    skips: u64 = 0,
+    skipped_frames: u64 = 0,
 
-    pub fn init(self: *AudioSink, ring: *Ring, running: *const Running, sample_rate: u32) !void {
+    pub fn init(self: *AudioSink, ring: *Ring, running: *const Running, sample_rate: u32, remote: bool) !void {
         const h = audio.sca_audio_create() orelse return error.AudioInit;
         self.* = .{
             .handle = h,
             .ring = ring,
             .running = running,
-            .underruns = .init(0),
-            .primed = .init(false),
-            .prime_frames = sample_rate / 20, // ~50 ms; the device warms up faster than the first IQ arrives
+            .sample_rate = sample_rate,
+            .remote = remote,
+            .target_ms = if (remote) 80 else 50,
         };
         if (audio.sca_audio_start(h, sample_rate, pullCb, @ptrCast(self)) != 0) {
             audio.sca_audio_destroy(h);
@@ -109,17 +117,48 @@ pub const AudioSink = struct {
                 _ = usleep(2000); // ~2 ms; the audio period is ~27 ms
             }
         }
-        // Release the callback once a cushion exists, so playback starts on a full
-        // buffer instead of underrunning while the device pulls ahead of the DSP.
-        if (!self.primed.load(.monotonic) and self.ring.used() >= self.prime_frames)
-            self.primed.store(true, .release);
+    }
+
+    fn pull(self: *AudioSink, buf: []f32) void {
+        const draining = self.draining.load(.acquire);
+        const queued = self.ring.used();
+        const target = @max(@as(usize, self.sample_rate) * self.target_ms / 1000, buf.len);
+        if (self.buffering and !draining and queued < target) {
+            @memset(buf, 0);
+            return;
+        }
+        self.buffering = false;
+
+        if (self.remote and !draining and queued > self.sample_rate / 2 and queued > target) {
+            const skip = queued - target;
+            self.ring.skipWithFade(skip, self.sample_rate / 200); // 5 ms
+            self.skips += 1;
+            self.skipped_frames += skip;
+        }
+        const n = self.ring.pop(buf);
+        @memset(buf[n..], 0);
+        if (draining or !self.running.load(.monotonic)) return;
+        if (n < buf.len) {
+            _ = self.underruns.fetchAdd(1, .release);
+            self.buffering = true;
+            self.stable_frames = 0;
+            if (self.remote) self.target_ms = @min(self.target_ms * 2, 250);
+        } else if (self.remote and self.target_ms > 80) {
+            self.stable_frames += n;
+            if (self.stable_frames >= @as(u64, self.sample_rate) * 10) {
+                self.target_ms = if (self.target_ms == 250) 160 else 80;
+                self.stable_frames = 0;
+            }
+        }
     }
 
     pub fn finish(self: *AudioSink, io: std.Io) !void {
         _ = io;
-        // let the device play out what's buffered before tearing down
+        // A short stream may reach EOF before hitting its startup threshold.
+        self.draining.store(true, .release);
+        // Let the device play out what is buffered before tearing down.
         while (self.running.load(.monotonic) and !self.ring.isEmpty()) {
-            std.Thread.yield() catch std.atomic.spinLoopHint();
+            _ = usleep(2000);
         }
         audio.sca_audio_destroy(self.handle);
     }
@@ -127,14 +166,7 @@ pub const AudioSink = struct {
 
 fn pullCb(ctx: ?*anyopaque, out: [*c]f32, frames: c_uint) callconv(.c) void {
     const self: *AudioSink = @ptrCast(@alignCast(ctx.?));
-    const buf = out[0..frames];
-    if (!self.primed.load(.acquire)) {
-        @memset(buf, 0); // priming: clean silence, not counted as an underrun
-        return;
-    }
-    const n = self.ring.pop(buf);
-    for (buf[n..]) |*s| s.* = 0; // underrun -> silence
-    if (n < frames) _ = self.underruns.fetchAdd(1, .monotonic);
+    self.pull(out[0..frames]);
 }
 
 /// Native sample rate of the default playback device, or 0 if none is available.
@@ -164,6 +196,65 @@ pub const Sink = union(enum) {
 };
 
 const testing = std.testing;
+
+test "remote playback adapts its refill target and counts each starvation once" {
+    const silence = [_]f32{0} ** 256;
+    var storage: [1024]f32 = undefined;
+    var ring = Ring.init(&storage);
+    const running = Running.init(true);
+    var sink = AudioSink{ .handle = undefined, .ring = &ring, .running = &running, .sample_rate = 1000, .remote = true, .target_ms = 80 };
+    var out: [10]f32 = undefined;
+
+    // Startup silence and consecutive callback requests while refilling
+    // are not separate interruptions.
+    _ = ring.tryPush(silence[0..79]);
+    sink.pull(&out);
+    try testing.expectEqual(@as(usize, 79), ring.used());
+    _ = ring.tryPush(silence[0..1]);
+    for (0..10) |_| sink.pull(&out);
+    try testing.expect(sink.buffering);
+    try testing.expectEqual(@as(u32, 160), sink.target_ms);
+    try testing.expectEqual(@as(u64, 1), sink.underruns.load(.monotonic));
+    _ = ring.tryPush(silence[0..160]);
+    for (0..17) |_| sink.pull(&out);
+    try testing.expectEqual(@as(u32, 250), sink.target_ms);
+    try testing.expectEqual(@as(u64, 2), sink.underruns.load(.monotonic));
+
+    _ = ring.tryPush(silence[0..250]);
+    for ([_]u32{ 160, 80 }) |next_target| {
+        for (0..1000) |_| {
+            sink.pull(&out);
+            _ = ring.tryPush(&out);
+        }
+        try testing.expectEqual(next_target, sink.target_ms);
+    }
+    try testing.expectEqual(@as(u64, 0), sink.skips);
+}
+
+test "live catch-up has a separate counter and short streams drain at normal speed" {
+    var storage: [1024]f32 = undefined;
+    var ring = Ring.init(&storage);
+    const running = Running.init(true);
+    var sink = AudioSink{ .handle = undefined, .ring = &ring, .running = &running, .sample_rate = 1000, .remote = true, .target_ms = 80 };
+    var signal: [511]f32 = undefined;
+    for (&signal, 0..) |*x, i| x.* = @floatFromInt(i);
+    var out: [10]f32 = undefined;
+    _ = ring.tryPush(signal[0..500]);
+    sink.pull(&out);
+    try testing.expectEqualSlices(f32, signal[0..10], &out);
+    _ = ring.tryPush(signal[500..]);
+    sink.pull(&out);
+    try testing.expectEqual(@as(u64, 1), sink.skips);
+    try testing.expectEqual(@as(u64, 421), sink.skipped_frames);
+    try testing.expect(out[0] > 10 and out[0] < 431);
+    try testing.expectEqualSlices(f32, signal[436..441], out[5..]);
+    try testing.expectEqual(@as(u64, 0), sink.underruns.load(.monotonic));
+
+    sink.buffering = true;
+    sink.draining.store(true, .release);
+    sink.pull(&out);
+    try testing.expectEqualSlices(f32, signal[441..451], &out);
+}
 
 test "WavSink round-trips header and samples" {
     const io = testing.io;

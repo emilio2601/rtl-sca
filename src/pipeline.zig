@@ -237,6 +237,10 @@ pub const Pipeline = struct {
             try w.writeAll(" | ");
             try source.rtltcp.printStats(w);
         }
+        if (final and sink == .audio and sink.audio.remote) {
+            const skipped_ms = 1000 * @as(f64, @floatFromInt(sink.audio.skipped_frames)) / @as(f64, @floatFromInt(self.fs_audio));
+            try w.print(" | catch-up skips {d} ({d:.0} ms)", .{ sink.audio.skips, skipped_ms });
+        }
         try w.writeAll("\n");
 
         // signal-quality line: front-end level/clip, Costas lock (am-coherent),

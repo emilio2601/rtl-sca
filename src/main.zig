@@ -158,10 +158,13 @@ fn runPlay(init: std.process.Init, w: *Io.Writer, opts: cli.Options, input: *Inp
     if (opts.verbose > 0) try printRatePlan(w, p.plan, true);
     try w.flush();
 
-    var ring_buf: [1 << 15]f32 = undefined; // ~0.7 s at 48 kHz
-    var ring = ring_mod.Ring.init(&ring_buf);
+    const remote = opts.remote != null;
+    const capacity = try std.math.ceilPowerOfTwo(usize, @max(1 << 15, if (remote) @as(usize, p.fs_audio) else @as(usize, p.fs_audio / 10)));
+    const ring_buf = try init.gpa.alloc(f32, capacity);
+    defer init.gpa.free(ring_buf);
+    var ring = ring_mod.Ring.init(ring_buf);
     var asink: sink_mod.AudioSink = undefined;
-    asink.init(&ring, &input.running, p.fs_audio) catch |err| reportRun(w, err, opts);
+    asink.init(&ring, &input.running, p.fs_audio, remote) catch |err| reportRun(w, err, opts);
     installSigint(&input.running);
 
     driveSource(&p, init, w, opts, input, .{ .audio = &asink }) catch |err| reportRun(w, err, opts);
