@@ -161,20 +161,6 @@ pub const Sink = union(enum) {
             .audio => |a| try a.finish(io),
         }
     }
-    /// Count of output-starvation events (audio only); a WAV sink can't underrun.
-    pub fn underruns(self: Sink) u64 {
-        return switch (self) {
-            .audio => |a| a.underruns.load(.monotonic),
-            .wav => 0,
-        };
-    }
-    /// Output-buffer occupancy (audio only), the live end-to-end latency cushion.
-    pub fn ringFill(self: Sink) ?struct { used: usize, capacity: usize } {
-        return switch (self) {
-            .audio => |a| .{ .used = a.ring.used(), .capacity = a.ring.buf.len },
-            .wav => null,
-        };
-    }
 };
 
 const testing = std.testing;

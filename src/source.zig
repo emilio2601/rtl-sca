@@ -4,6 +4,8 @@ const rtlsdr = @import("rtlsdr");
 const ring_mod = @import("ring.zig");
 const Running = ring_mod.Running;
 
+extern fn sca_socket_queued_bytes(fd: c_int) c_int;
+
 extern fn usleep(usecs: c_uint) c_int; // libc; pace the consumer when the ring is empty
 
 /// Per-source streaming counters for `-v`/`-vv` diagnostics. Only live sources
@@ -162,6 +164,9 @@ pub const RtlTcpSource = struct {
     stream: net.Stream,
     reader: net.Stream.Reader,
     format: Format = .cu8,
+    verbose: bool,
+    bytes_read: u64 = 0,
+    max_read_ns: i96 = 0,
 
     pub fn init(
         self: *RtlTcpSource,
@@ -171,7 +176,7 @@ pub const RtlTcpSource = struct {
     ) !void {
         const stream = try connectHostPort(io, opts.remote.?);
         errdefer stream.close(io);
-        self.* = .{ .stream = stream, .reader = undefined };
+        self.* = .{ .stream = stream, .reader = undefined, .verbose = opts.verbose > 0 };
         self.reader = self.stream.reader(io, rbuf);
         self.format = try readRemoteGreeting(&self.reader.interface, opts);
 
@@ -192,7 +197,26 @@ pub const RtlTcpSource = struct {
     }
 
     pub fn read(self: *RtlTcpSource, bytes: []u8) !usize {
-        return self.reader.interface.readSliceShort(bytes);
+        if (!self.verbose) return self.reader.interface.readSliceShort(bytes);
+        const io = self.reader.io;
+        const start = std.Io.Clock.awake.now(io);
+        const n = try self.reader.interface.readSliceShort(bytes);
+        self.bytes_read += n;
+        self.max_read_ns = @max(self.max_read_ns, start.durationTo(std.Io.Clock.awake.now(io)).nanoseconds);
+        return n;
+    }
+
+    fn queuedBytes(self: *RtlTcpSource) ?usize {
+        const kernel_bytes = sca_socket_queued_bytes(self.stream.socket.handle);
+        if (kernel_bytes < 0) return null;
+        return @as(usize, @intCast(kernel_bytes)) + self.reader.interface.bufferedLen();
+    }
+
+    pub fn printStats(self: *const RtlTcpSource, w: *std.Io.Writer) !void {
+        try w.print("TCP IQ {d:.1} MB, max read {d:.0} ms", .{
+            @as(f64, @floatFromInt(self.bytes_read)) / 1e6,
+            @as(f64, @floatFromInt(self.max_read_ns)) / 1e6,
+        });
     }
 
     pub fn close(self: *RtlTcpSource, io: std.Io) void {
@@ -346,6 +370,17 @@ pub const Source = union(enum) {
             .airspy => |s| if (has_airspy) s.close() else unreachable,
         }
     }
+    pub fn queuedIqMs(self: Source, iq_rate: f64) ?f64 {
+        const bytes = switch (self) {
+            .file => return null,
+            .rtltcp => |r| r.queuedBytes() orelse return null,
+            .usb => |u| u.ring.used(),
+            .airspy => |s| if (has_airspy) s.ring.used() else unreachable,
+        };
+        const byte_rate = iq_rate * @as(f64, @floatFromInt(self.format().bytesPerSample()));
+        return 1000 * @as(f64, @floatFromInt(bytes)) / byte_rate;
+    }
+
     /// Live streaming counters, or null for sources that can't drop (files).
     pub fn stats(self: Source) ?StreamStats {
         return switch (self) {

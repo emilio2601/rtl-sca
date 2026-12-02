@@ -285,6 +285,12 @@ fn runScan(init: std.process.Init, w: *Io.Writer, opts: cli.Options, input: *Inp
         try w.flush();
     };
 
+    if (opts.verbose > 0 and source == .rtltcp) {
+        try source.rtltcp.printStats(w);
+        try w.writeAll("\n");
+        try w.flush();
+    }
+
     var res = detect.scan(init.gpa, mpx[0..filled], .{ .fs_mpx = fe.fs_mpx }) catch |err| reportRun(w, err, opts);
     defer res.deinit();
     try printScan(out, res, opts.verbose);

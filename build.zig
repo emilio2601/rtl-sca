@@ -60,6 +60,7 @@ pub fn build(b: *std.Build) void {
     root_mod.addIncludePath(b.path("c")); // audio_shim.h
     root_mod.addIncludePath(miniaudio.path(".")); // miniaudio.h from the package cache
     root_mod.addCSourceFile(.{ .file = b.path("c/audio_shim.c"), .flags = &.{} });
+    root_mod.addCSourceFile(.{ .file = b.path("c/socket_stats.c"), .flags = &.{} });
 
     // macOS audio backends miniaudio links against; on Linux it dlopens at runtime.
     if (target.result.os.tag == .macos) {

@@ -193,7 +193,7 @@ pub const Pipeline = struct {
 
             in_samples += niq;
             if (dbg) |d| if (d.periodic and in_samples >= report_at) {
-                try self.logStats(d.w, source, sink, in_samples, busy_ns);
+                try self.logStats(d.w, source, sink, in_samples, busy_ns, false);
                 report_at += report_every;
                 // Window the signal metrics per -vv interval so each line reflects
                 // "now" — peak and clip% otherwise freeze/asymptote at a startup
@@ -202,18 +202,28 @@ pub const Pipeline = struct {
             };
         }
         try sink.finish(io);
-        if (dbg) |d| try self.logStats(d.w, source, sink, in_samples, busy_ns);
+        if (dbg) |d| try self.logStats(d.w, source, sink, in_samples, busy_ns, true);
     }
 
     /// One-line health snapshot: how much faster than real time the DSP ran, plus
     /// the cross-thread loss counters (USB ring drops, audio underruns) that a
     /// "looks fine but sounds choppy" bug otherwise hides.
-    fn logStats(self: *Pipeline, w: *std.Io.Writer, source: Source, sink: Sink, in_samples: u64, busy_ns: u64) !void {
+    fn logStats(self: *Pipeline, w: *std.Io.Writer, source: Source, sink: Sink, in_samples: u64, busy_ns: u64, final: bool) !void {
         const stream_s = @as(f64, @floatFromInt(in_samples)) / self.plan.fs_iq;
         const busy_s = @as(f64, @floatFromInt(busy_ns)) / 1e9;
         const rt = if (busy_s > 0) stream_s / busy_s else 0;
         try w.print("stats   : stream {d:.1}s | dsp {d:.1}x realtime", .{ stream_s, rt });
-        if (source.stats()) |s| {
+        const iq_ms = source.queuedIqMs(self.plan.fs_iq);
+        if (iq_ms) |ms| {
+            try w.print(" | queues: IQ {d:.0} ms", .{ms});
+        }
+        const underruns = if (sink == .audio) sink.audio.underruns.load(.acquire) else 0;
+        if (sink == .audio) {
+            const ms = 1000 * @as(f64, @floatFromInt(sink.audio.ring.used())) / @as(f64, @floatFromInt(self.fs_audio));
+            const separator = if (iq_ms != null) ", " else " | queues: ";
+            try w.print("{s}audio {d:.0} ms | underruns {d}", .{ separator, ms, underruns });
+        }
+        if (final) if (source.stats()) |s| {
             const drop_pct = if (s.rx_bytes > 0)
                 100.0 * @as(f64, @floatFromInt(s.dropped_bytes)) / @as(f64, @floatFromInt(s.rx_bytes))
             else
@@ -222,9 +232,10 @@ pub const Pipeline = struct {
             try w.print(" | usb {d:.1} MB, drop {d} ({d:.2}%), ring peak {d}%", .{
                 @as(f64, @floatFromInt(s.rx_bytes)) / 1e6, s.dropped_bytes, drop_pct, hw_pct,
             });
-        }
-        if (sink.ringFill()) |rf| {
-            try w.print(" | aud ring {d}%, underruns {d}", .{ 100 * rf.used / rf.capacity, sink.underruns() });
+        };
+        if (final and source == .rtltcp) {
+            try w.writeAll(" | ");
+            try source.rtltcp.printStats(w);
         }
         try w.writeAll("\n");
 

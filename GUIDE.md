@@ -117,7 +117,11 @@ source.
 In `scan`, `-v` also prints the rate plan and per-slot classifier metrics.
 
 `-vv` logs the health and signal lines about every two seconds. Signal values cover
-the current interval; stream totals remain cumulative.
+the current interval. For example, `queues: IQ 0 ms, audio 275 ms` shows the
+duration of unread IQ and decoded audio waiting to play on the client. An empty TCP queue is normal between arrivals.
+The remote server does not report its USB ring or drops. The exit summary includes
+cumulative TCP IQ bytes and the longest block read. Underruns count audio callbacks
+that ran short since playback started.
 
 **Reading the signal line:**
 
