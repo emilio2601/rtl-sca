@@ -123,6 +123,16 @@ duration of unread IQ and decoded audio waiting to play on the client. An empty 
 server does not report its USB ring or drops. The exit summary includes cumulative
 TCP IQ bytes, the longest block read, and playback catch-up skips and their duration.
 
+When a new underrun occurs, the next verbose status report adds a `gaps` line.
+Its counts break down the same playback gaps by timing at the first short audio
+callback. `TCP input late` means the Mac was still waiting to fill an IQ block.
+`local processing late` means IQ had arrived but decoding that block was behind.
+Both require the stage to exceed the block's real-time duration by at least 25%
+and 2 ms. The input timing includes the sender, network and client scheduling.
+`early audio callback` means the device asked for more audio in less than half
+the previous buffer's duration, more than 2 ms early. Overlapping or inconclusive
+timing goes under `unclear`. The exit summary repeats the totals.
+
 Remote playback starts with 80 ms of audio. An underrun raises the refill target
 to 160 ms, then 250 ms on another gap. Each ten seconds of uninterrupted playback
 lowers the refill target by one step. Audio plays at its normal rate. When more

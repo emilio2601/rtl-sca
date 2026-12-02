@@ -164,7 +164,7 @@ fn runPlay(init: std.process.Init, w: *Io.Writer, opts: cli.Options, input: *Inp
     defer init.gpa.free(ring_buf);
     var ring = ring_mod.Ring.init(ring_buf);
     var asink: sink_mod.AudioSink = undefined;
-    asink.init(&ring, &input.running, p.fs_audio, remote) catch |err| reportRun(w, err, opts);
+    asink.init(&ring, &input.running, p.fs_audio, remote, if (opts.verbose > 0) init.io else null) catch |err| reportRun(w, err, opts);
     installSigint(&input.running);
 
     driveSource(&p, init, w, opts, input, .{ .audio = &asink }) catch |err| reportRun(w, err, opts);

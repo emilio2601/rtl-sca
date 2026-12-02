@@ -1,5 +1,6 @@
 const std = @import("std");
 const audio = @import("audio");
+const GapTiming = @import("gap_timing.zig").GapTiming;
 const Ring = @import("ring.zig").Ring;
 const Running = @import("ring.zig").Running;
 
@@ -84,6 +85,7 @@ pub const AudioSink = struct {
     draining: std.atomic.Value(bool) = .init(false),
     sample_rate: u32,
     remote: bool,
+    gap_timing: ?GapTiming = null,
     // The following state belongs to the audio callback. Skip totals are
     // read only after the device has stopped.
     target_ms: u32,
@@ -92,7 +94,7 @@ pub const AudioSink = struct {
     skips: u64 = 0,
     skipped_frames: u64 = 0,
 
-    pub fn init(self: *AudioSink, ring: *Ring, running: *const Running, sample_rate: u32, remote: bool) !void {
+    pub fn init(self: *AudioSink, ring: *Ring, running: *const Running, sample_rate: u32, remote: bool, diagnostic_io: ?std.Io) !void {
         const h = audio.sca_audio_create() orelse return error.AudioInit;
         self.* = .{
             .handle = h,
@@ -100,6 +102,7 @@ pub const AudioSink = struct {
             .running = running,
             .sample_rate = sample_rate,
             .remote = remote,
+            .gap_timing = if (diagnostic_io) |io| .{ .io = io } else null,
             .target_ms = if (remote) 80 else 50,
         };
         if (audio.sca_audio_start(h, sample_rate, pullCb, @ptrCast(self)) != 0) {
@@ -120,6 +123,7 @@ pub const AudioSink = struct {
     }
 
     fn pull(self: *AudioSink, buf: []f32) void {
+        const evidence = if (self.gap_timing) |*t| t.observePull(buf.len, self.sample_rate) else null;
         const draining = self.draining.load(.acquire);
         const queued = self.ring.used();
         const target = @max(@as(usize, self.sample_rate) * self.target_ms / 1000, buf.len);
@@ -139,6 +143,7 @@ pub const AudioSink = struct {
         @memset(buf[n..], 0);
         if (draining or !self.running.load(.monotonic)) return;
         if (n < buf.len) {
+            if (evidence) |cause| self.gap_timing.?.record(cause);
             _ = self.underruns.fetchAdd(1, .release);
             self.buffering = true;
             self.stable_frames = 0;

@@ -166,7 +166,12 @@ pub const Pipeline = struct {
         var report_at = report_every;
         const skip_until: u64 = if (source.isLive()) @intFromFloat(STARTUP_SKIP_S * self.plan.fs_iq) else 0;
 
+        const timing = if (sink == .audio) if (sink.audio.gap_timing) |*t| t else null else null;
+        const us_per_byte = 1e6 / (self.plan.fs_iq * @as(f64, @floatFromInt(fmt.bytesPerSample())));
+        const block_us: u64 = @intFromFloat(CHUNK_BYTES * us_per_byte);
+
         while (running.load(.monotonic)) {
+            if (timing) |t| t.begin(.input, block_us);
             const nb = source.read(self.block[0..CHUNK_BYTES]) catch |err| {
                 // A live feed dropping after data has flowed is a clean end of
                 // stream — finalize what we have. Startup failures (in_samples==0)
@@ -178,6 +183,7 @@ pub const Pipeline = struct {
                 return err;
             };
             if (nb == 0) break; // EOF (file source)
+            if (timing) |t| t.begin(.processing, @intFromFloat(@as(f64, @floatFromInt(nb)) * us_per_byte));
             const niq = fmt.unpack(self.block[0..nb], self.iq);
             if (dbg != null) self.accInput(self.iq[0..niq]); // before t0: not counted as DSP time
             const t0 = std.Io.Clock.awake.now(io);
@@ -186,8 +192,9 @@ pub const Pipeline = struct {
             busy_ns += @intCast(t0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds);
             // Drop the live tune-in transient: don't record/play the settling
             // garbage. The filters above still ran, so they stay warm.
+            if (in_samples >= skip_until and dbg != null) self.accOutput(self.audio[0..na]);
+            if (timing) |t| t.clear();
             if (in_samples >= skip_until) {
-                if (dbg != null) self.accOutput(self.audio[0..na]);
                 try sink.writeAudio(self.audio[0..na]);
             }
 
@@ -201,6 +208,7 @@ pub const Pipeline = struct {
                 self.metrics = .{};
             };
         }
+        if (timing) |t| t.clear();
         try sink.finish(io);
         if (dbg) |d| try self.logStats(d.w, source, sink, in_samples, busy_ns, true);
     }
@@ -242,6 +250,10 @@ pub const Pipeline = struct {
             try w.print(" | catch-up skips {d} ({d:.0} ms)", .{ sink.audio.skips, skipped_ms });
         }
         try w.writeAll("\n");
+
+        if (sink == .audio) if (sink.audio.gap_timing) |*timing| {
+            try timing.report(w, sink.audio.remote, final, underruns);
+        };
 
         // signal-quality line: front-end level/clip, Costas lock (am-coherent),
         // and output level/clip — the "is the signal good" view (vs. plumbing above).
