@@ -31,13 +31,18 @@ pub const C32 = extern struct {
 /// Unpack interleaved cu8 (uint8 IQ, DC bias 127.5) into normalized C32 in [-1, 1).
 /// Returns the number of complex samples written (= bytes.len / 2).
 pub fn unpackCu8(bytes: []const u8, out: []C32) usize {
+    return unpackOffsetU8(bytes, out, 127.5);
+}
+
+/// hfp_tcp adds 128 after rounding signed samples, so byte 128 is exact zero.
+pub fn unpackOffsetU8(bytes: []const u8, out: []C32, comptime midpoint: f32) usize {
     const n = bytes.len / 2;
     std.debug.assert(out.len >= n);
-    const s = 1.0 / 127.5;
+    const s = 1.0 / midpoint;
     for (0..n) |i| {
         const ir: f32 = @floatFromInt(bytes[2 * i]);
         const qr: f32 = @floatFromInt(bytes[2 * i + 1]);
-        out[i] = .{ .re = (ir - 127.5) * s, .im = (qr - 127.5) * s };
+        out[i] = .{ .re = (ir - midpoint) * s, .im = (qr - midpoint) * s };
     }
     return n;
 }

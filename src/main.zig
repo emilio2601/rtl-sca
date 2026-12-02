@@ -31,7 +31,7 @@ const usage =
     \\  --airspyhf        select Airspy HF+ when both USB receiver families are attached
     \\  --serial HEX      choose an Airspy HF+ by serial number (default: first available)
     \\  --source PATH     explicit file source (overrides the positional)
-    \\  --remote HOST[:PORT]  tune <input> over an rtl_tcp server (IP or hostname; port defaults to 1234)
+    \\  --remote HOST[:PORT]  tune <input> over rtl_tcp or 8/16-bit hfp_tcp (default port 1234)
     \\  --sub HZ          subcarrier center: 67k, 92k, ...; 0 = main channel (default 67k)
     \\  --bw HZ           bandwidth to recover: audio for --sub 0, slot for a
     \\                    subcarrier (default 15k for --sub 0, otherwise 8k)
@@ -108,6 +108,13 @@ pub fn main(init: std.process.Init) !void {
     }
     var input: InputSource = .{};
     defer if (input.active) |source| source.close(init.io);
+    if (opts.remote != null) {
+        // Resolve the rate before any command builds its DSP plan. Keep this
+        // connection and its buffered IQ for the lifetime of the command.
+        input.storage = .{ .rtltcp = undefined };
+        input.storage.rtltcp.init(init.io, &opts, &input.reader_buf) catch |err| reportRun(w, err, opts);
+        input.active = .{ .rtltcp = &input.storage.rtltcp };
+    }
     switch (opts.command) {
         .rec => try runRec(init, w, opts, &input),
         .play => try runPlay(init, w, opts, &input),
@@ -173,12 +180,7 @@ const InputSource = struct {
     running: Running = .init(true),
 
     fn open(self: *InputSource, io: Io, gpa: std.mem.Allocator, opts: cli.Options) !source_mod.Source {
-        if (opts.remote) |host_port| {
-            self.storage = .{ .rtltcp = undefined };
-            try self.storage.rtltcp.init(io, host_port, opts.input.freq, opts.rate_hz, opts.gain, opts.ppm, &self.reader_buf);
-            self.active = .{ .rtltcp = &self.storage.rtltcp };
-            return self.active.?;
-        }
+        if (self.active) |source| return source;
         self.active = switch (opts.input) {
             .file => |path| blk: {
                 self.storage = .{ .file = undefined };
@@ -349,7 +351,7 @@ fn reportRun(w: *Io.Writer, err: anyerror, opts: cli.Options) noreturn {
     const remote = opts.remote orelse "";
     w.writeAll("rtl-sca: ") catch {};
     (switch (err) {
-        error.RtlTcpNeedsFreq => w.writeAll("--remote needs a frequency as the input, not a file"),
+        error.HfpSampleFormat => w.print("unsupported hfp_tcp sample format at {s} (supported modes are -b 8 and -b 16)", .{remote}),
         error.AudioInit, error.AudioStart => w.writeAll("could not open the audio output device"),
         error.MixedReceivers => w.writeAll("found both RTL-SDR and Airspy HF+. Select --device 0 for RTL-SDR or --airspyhf for HF+"),
         error.NoUsbReceiver => w.writeAll(if (build_options.airspyhf) "no accessible RTL-SDR or Airspy HF+ found on USB" else "no RTL-SDR found on USB (this build has RTL-SDR support only)"),
@@ -429,6 +431,7 @@ fn printSource(w: *Io.Writer, opts: cli.Options) !void {
     try w.writeAll("rtl-sca: ");
     if (opts.remote) |hp| {
         try w.print("{d} MHz · remote {s}", .{ freqMhz(opts), hp });
+        if (opts.hfp_bits) |bits| try w.print(" (hfp_tcp, {d}-bit IQ)", .{bits});
         try printRadioParams(w, opts);
     } else switch (opts.input) {
         .file => |path| try w.writeAll(path),

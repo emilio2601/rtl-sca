@@ -49,6 +49,9 @@ the flag list.
 - **`rtl_tcp` server**: add `--remote host[:port]` to a frequency input. The port
   defaults to `1234`; hostnames use OS resolution. Start the server with
   `rtl_tcp -a 0.0.0.0 -f <freq> -s 1024000`. `rtl_tcp` accepts one client at a time.
+- **Airspy HF+ over TCP**. Run `hfp_tcp -b 16` on the receiver host. For example,
+  `rtl-sca play 104.3M --remote pi4 --sub 0` detects the server and selects
+  768 kS/s and automatic gain. Set `--rate` or `--gain` to override either default.
 - **Recorded IQ file**: pass a path such as `capture.cu8` or `capture.cs16`.
   `--source PATH` forces file interpretation when a path looks like a frequency.
 

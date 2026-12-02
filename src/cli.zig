@@ -16,6 +16,7 @@ pub const Options = struct {
     command: Command,
     input: Input,
     usb: UsbFamily = .auto,
+    hfp_bits: ?u8 = null, // detected from the remote greeting
     explicit_rate: bool = false,
     manual_gain: bool = false,
     serial: ?u64 = null,

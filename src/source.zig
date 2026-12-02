@@ -37,12 +37,13 @@ fn familyFromCounts(rtl: u32, hf: u32, indexed: bool) !UsbFamily {
 
 pub const Format = enum {
     cu8,
+    hfp_cu8,
     cs16,
     cf32,
 
     pub fn bytesPerSample(self: Format) usize {
         return switch (self) {
-            .cu8 => 2,
+            .cu8, .hfp_cu8 => 2,
             .cs16 => 4,
             .cf32 => @sizeOf(complex.C32),
         };
@@ -51,6 +52,7 @@ pub const Format = enum {
     pub fn unpack(self: Format, bytes: []const u8, iq: []complex.C32) usize {
         return switch (self) {
             .cu8 => complex.unpackCu8(bytes, iq),
+            .hfp_cu8 => complex.unpackOffsetU8(bytes, iq, 128),
             .cs16 => complex.unpackCs16(bytes, iq),
             .cf32 => blk: {
                 const n = bytes.len / @sizeOf(complex.C32);
@@ -135,9 +137,27 @@ fn splitHostPort(s: []const u8) !struct { host: []const u8, port: u16 } {
     return .{ .host = s, .port = rtl_tcp_port };
 }
 
-/// Streams cu8 IQ from an `rtl_tcp` server. Connects, reads the 12-byte greeting,
-/// sends the tune/rate/gain/ppm commands, then `read()` pulls IQ. Constructed in
-/// place (Stream.Reader must keep a stable address). Always cu8 over the wire.
+fn readRemoteGreeting(reader: *std.Io.Reader, opts: *cli.Options) !Format {
+    const header = try reader.takeArray(12);
+    if (!std.mem.eql(u8, header[0..4], "HFP0")) return .cu8;
+    // hfp_tcp encodes the IQ bit depth as '0' + bits in byte seven.
+    const bits = header[7] -| '0';
+    const format: Format = switch (bits) {
+        8 => .hfp_cu8,
+        16 => blk: {
+            // The signed 16-bit stream has a 16-byte greeting.
+            _ = try reader.takeArray(4);
+            break :blk .cs16;
+        },
+        else => return error.HfpSampleFormat,
+    };
+    opts.hfp_bits = bits;
+    opts.applyHfDefaults();
+    return format;
+}
+
+/// Streams IQ from rtl_tcp or hfp_tcp. The reader stays in place so any IQ
+/// buffered alongside the greeting is available to the first sample read.
 pub const RtlTcpSource = struct {
     stream: net.Stream,
     reader: net.Stream.Reader,
@@ -146,32 +166,28 @@ pub const RtlTcpSource = struct {
     pub fn init(
         self: *RtlTcpSource,
         io: std.Io,
-        host_port: []const u8,
-        freq_hz: u32,
-        rate_hz: u32,
-        gain_db: ?f32,
-        ppm: i32,
+        opts: *cli.Options,
         rbuf: []u8,
     ) !void {
-        const stream = try connectHostPort(io, host_port);
+        const stream = try connectHostPort(io, opts.remote.?);
+        errdefer stream.close(io);
         self.* = .{ .stream = stream, .reader = undefined };
         self.reader = self.stream.reader(io, rbuf);
-
-        _ = try self.reader.interface.takeArray(12); // greeting: "RTL0" + tuner info
+        self.format = try readRemoteGreeting(&self.reader.interface, opts);
 
         var wbuf: [64]u8 = undefined;
         var fw = self.stream.writer(io, &wbuf);
         const w = &fw.interface;
-        try w.writeAll(&encodeCmd(CMD_RATE, rate_hz));
-        try w.writeAll(&encodeCmd(CMD_FREQ, freq_hz));
-        if (gain_db) |g| {
+        try w.writeAll(&encodeCmd(CMD_RATE, opts.rate_hz));
+        try w.writeAll(&encodeCmd(CMD_FREQ, opts.input.freq));
+        if (opts.gain) |g| {
             try w.writeAll(&encodeCmd(CMD_GAIN_MODE, 1));
-            const tenths: u32 = @intFromFloat(@round(g * 10.0));
-            try w.writeAll(&encodeCmd(CMD_GAIN, tenths));
+            const tenths: i32 = @intFromFloat(@round(g * 10.0));
+            try w.writeAll(&encodeCmd(CMD_GAIN, @bitCast(tenths)));
         } else {
             try w.writeAll(&encodeCmd(CMD_GAIN_MODE, 0));
         }
-        if (ppm != 0) try w.writeAll(&encodeCmd(CMD_FREQ_CORR, @bitCast(ppm)));
+        if (opts.ppm != 0) try w.writeAll(&encodeCmd(CMD_FREQ_CORR, @bitCast(opts.ppm)));
         try w.flush();
     }
 
@@ -341,6 +357,51 @@ pub const Source = union(enum) {
 };
 
 const testing = std.testing;
+
+test "remote greetings resolve defaults and preserve explicit options" {
+    const hfp = "HFP00078\x00\x00\x00\x01";
+    const rtl = "RTL0\x00\x00\x00\x05\x00\x00\x00\x01";
+    var opts = try cli.parse(&.{ "rtl-sca", "scan", "104.3M", "--remote=localhost" });
+    var rtl_reader = std.Io.Reader.fixed(rtl);
+    try testing.expectEqual(Format.cu8, try readRemoteGreeting(&rtl_reader, &opts));
+    try testing.expect(opts.hfp_bits == null);
+    try testing.expectEqual(@as(u32, 1_024_000), opts.rate_hz);
+    try testing.expectEqual(@as(?f32, 0), opts.gain);
+    var hfp_reader = std.Io.Reader.fixed(hfp);
+    const format = try readRemoteGreeting(&hfp_reader, &opts);
+    try testing.expectEqual(Format.hfp_cu8, format);
+    var samples: [2]complex.C32 = undefined;
+    try testing.expectEqual(@as(usize, 2), format.unpack(&.{ 128, 128, 127, 129 }, &samples));
+    try testing.expectEqual(complex.C32.zero, samples[0]);
+    try testing.expectEqual(complex.C32{ .re = -1.0 / 128.0, .im = 1.0 / 128.0 }, samples[1]);
+    try testing.expectEqual(@as(?u8, 8), opts.hfp_bits);
+    try testing.expectEqual(@as(u32, 768_000), opts.rate_hz);
+    try testing.expectEqual(@as(?f32, null), opts.gain);
+
+    var custom = try cli.parse(&.{ "rtl-sca", "play", "104.3M", "--remote=localhost", "--rate=384k", "--gain=0" });
+    hfp_reader = std.Io.Reader.fixed(hfp);
+    _ = try readRemoteGreeting(&hfp_reader, &custom);
+    try testing.expectEqual(@as(u32, 384_000), custom.rate_hz);
+    try testing.expectEqual(@as(?f32, 0), custom.gain);
+    var unknown = std.Io.Reader.fixed("HFP0007P\x00\x00\x00\x01");
+    try testing.expectError(error.HfpSampleFormat, readRemoteGreeting(&unknown, &custom));
+}
+
+test "16-bit hfp_tcp greeting ends at the first signed IQ pair" {
+    const prefix = "HFP0007@\x00\x00\x00\x01";
+    var opts = try cli.parse(&.{ "rtl-sca", "scan", "104.3M", "--remote=localhost" });
+    var truncated = std.Io.Reader.fixed(prefix ++ "\x00\x00");
+    try testing.expectError(error.EndOfStream, readRemoteGreeting(&truncated, &opts));
+    var reader = std.Io.Reader.fixed(prefix ++ "\x00\x00\x00\x02" ++ "\x00\xc0\x00\x20");
+    const format = try readRemoteGreeting(&reader, &opts);
+    try testing.expectEqual(Format.cs16, format);
+    try testing.expectEqual(@as(?u8, 16), opts.hfp_bits);
+    try testing.expectEqual(@as(u32, 768_000), opts.rate_hz);
+    try testing.expectEqual(@as(?f32, null), opts.gain);
+    var sample: [1]complex.C32 = undefined;
+    try testing.expectEqual(@as(usize, 1), format.unpack(try reader.takeArray(4), &sample));
+    try testing.expectEqual(complex.C32{ .re = -0.5, .im = 0.25 }, sample[0]);
+}
 
 test "encodeCmd big-endian framing" {
     const c = encodeCmd(CMD_FREQ, 104_300_000);

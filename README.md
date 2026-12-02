@@ -28,7 +28,7 @@ a selected FM/AM subcarrier, and plays or records the result.
   (Debian / Raspberry Pi OS). Native builds enable HF+ support when `pkg-config`
   finds `libairspyhf`. Use `-Dairspyhf=true` or `false` to override detection.
 - An **RTL-SDR or Airspy HF+** for local live input. For a remote radio, run
-  `rtl_tcp -a 0.0.0.0 -f <freq> -s 1024000` on its host and pass `--remote`.
+  `rtl_tcp` for RTL-SDR or `hfp_tcp -b 16` for HF+ on its host and pass `--remote`.
 
 ## Build
 
@@ -47,7 +47,7 @@ rtl-sca <command> <input> [flags]
 `<input>` is a frequency (`89.9M`, `89900000`) or an IQ file path. Frequency input detects the attached USB receiver family. If both RTL-SDR and Airspy HF+
 are connected, use `--device 0` for RTL-SDR or `--airspyhf` for HF+.
 With two HF+ receivers, `--device 1` selects the second one. Add `--airspyhf` if RTL-SDRs are also connected.
-Use `--remote` for an `rtl_tcp` server. Live commands run
+With `--remote`, the server greeting selects the defaults. Both 8-bit and 16-bit `hfp_tcp` streams use 768 kS/s and automatic gain. Live commands run
 until Ctrl-C. For `rec`, Ctrl-C finalizes the WAV.
 
 ```sh
@@ -69,7 +69,7 @@ rtl-sca play 89.9M --remote raspberrypi.local --sub 67k # drive a remote radio o
 | `--airspyhf` | select local Airspy HF+ when both families are attached | auto-detect |
 | `--device N` | zero-based receiver index within the selected family | first receiver |
 | `--serial HEX` | select an HF+ directly by hexadecimal serial number | first available |
-| `--remote H[:PORT]` | tune over an `rtl_tcp` server (IP or hostname) | — |
+| `--remote H[:PORT]` | tune over `rtl_tcp` or 8/16-bit `hfp_tcp` (IP or hostname) | — |
 | `--gain DB` \| `auto` | tuner gain in dB, or `auto` for AGC (radio only) | `auto` for HF+, `0` for RTL-SDR |
 | `--scan-seconds N` | `scan` integration window (longer catches fading SCAs) | `4` |
 | `--deviation HZ` | peak FM deviation used to scale `--sub 0` (`5k` for narrowband FM) | `75k` |
