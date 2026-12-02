@@ -11,7 +11,6 @@ const frontend_mod = @import("frontend.zig");
 const Frontend = frontend_mod.Frontend;
 const source_mod = @import("source.zig");
 const Source = source_mod.Source;
-const Format = source_mod.Format;
 const sink_mod = @import("sink.zig");
 const Sink = sink_mod.Sink;
 const Running = @import("ring.zig").Running;
@@ -60,7 +59,6 @@ pub const Pipeline = struct {
     metrics: Metrics = .{},
 
     // buffers
-    reader_buf: []u8,
     block: []u8,
     iq: []C32,
     mpx: []f32,
@@ -105,7 +103,6 @@ pub const Pipeline = struct {
         self.fs_audio = plan.fs_audio;
 
         // ── buffers ──
-        self.reader_buf = try a.alloc(u8, 1 << 16);
         self.block = try a.alloc(u8, READ_BYTES);
         self.iq = try a.alloc(C32, max_iq);
         self.mpx = try a.alloc(f32, max_mpx);
@@ -125,13 +122,6 @@ pub const Pipeline = struct {
         const n_chan = self.sub.process(self.mpx[0..n_mpx], self.chan);
         self.deemph.process(self.chan[0..n_chan]);
         return self.resampler.process(self.chan[0..n_chan], self.audio);
-    }
-
-    fn unpack(self: *Pipeline, fmt: Format, bytes: []const u8) usize {
-        return switch (fmt) {
-            .cu8 => complex.unpackCu8(bytes, self.iq),
-            .cs16 => complex.unpackCs16(bytes, self.iq),
-        };
     }
 
     /// Front-end level: peak |I|,|Q| and how often the ADC railed (clipping ⇒ gain
@@ -188,7 +178,7 @@ pub const Pipeline = struct {
                 return err;
             };
             if (nb == 0) break; // EOF (file source)
-            const niq = self.unpack(fmt, self.block[0..nb]);
+            const niq = fmt.unpack(self.block[0..nb], self.iq);
             if (dbg != null) self.accInput(self.iq[0..niq]); // before t0: not counted as DSP time
             const t0 = std.Io.Clock.awake.now(io);
             const na = self.processIq(self.iq[0..niq]);

@@ -1,5 +1,7 @@
 const std = @import("std");
 
+pub const UsbFamily = enum { auto, rtl, airspyhf };
+
 pub const Command = enum { scan, play, rec };
 
 pub const Mod = enum { fm, am_env, am_coherent };
@@ -13,6 +15,10 @@ pub const Input = union(enum) {
 pub const Options = struct {
     command: Command,
     input: Input,
+    usb: UsbFamily = .auto,
+    explicit_rate: bool = false,
+    manual_gain: bool = false,
+    serial: ?u64 = null,
     remote: ?[]const u8 = null, // rtl_tcp server as host:port (literal IP or hostname)
     sub_hz: u32 = 67_000, // 0 = main program channel
     /// Unique bandwidth to recover, Hz: the audio bandwidth for the main channel
@@ -28,12 +34,24 @@ pub const Options = struct {
     /// rate. A rational resampler bridges the internal content rate to it.
     audio_rate_hz: ?u32 = null,
     gain: ?f32 = 0, // manual gain in dB; default 0 (a deliberate floor — the RTL tuner AGC is poor, so it's opt-in). null = AGC, via `--gain auto`.
-    device: u32 = 0, // USB dongle index
+    device: ?u32 = null, // explicit zero-based index in the selected USB family
     ppm: i32 = 0, // crystal correction
     out: ?[]const u8 = null,
     verbose: u8 = 0, // -v count: 0 normal, 1 per-slot classifier metrics (scan)
     scan_seconds: u32 = 4, // `scan` integration window; longer catches intermittent/fading SCAs
     deviation_hz: u32 = 75_000, // peak FM deviation used to scale the main channel; 75k broadcast, ~5k narrowband
+
+    pub fn selectAirspy(self: *Options) error{AirspyFlags}!void {
+        if (self.remote != null or self.ppm != 0 or self.manual_gain)
+            return error.AirspyFlags;
+        self.usb = .airspyhf;
+        self.applyHfDefaults();
+    }
+
+    pub fn applyHfDefaults(self: *Options) void {
+        if (!self.explicit_rate) self.rate_hz = 768_000;
+        if (!self.manual_gain) self.gain = null;
+    }
 };
 
 pub const Error = error{
@@ -47,6 +65,9 @@ pub const Error = error{
     BadDeemph,
     BadGain,
     BadDevice,
+    BadSerial,
+    ConflictingSelectors,
+    AirspyFlags,
     BadPpm,
     RadioFlagWithFile,
     MissingOutput,
@@ -81,6 +102,7 @@ pub fn parseWithDiag(args: []const [:0]const u8, diag: *Diag) Error!Options {
     var input_token: ?[]const u8 = null;
     var source_path: ?[]const u8 = null;
     var radio_flag: ?[]const u8 = null; // a radio-only flag seen, for file conflict check
+    var request_airspy = false;
     var explicit_bw = false;
     var explicit_deemph = false;
     var o = Options{ .command = command, .input = undefined };
@@ -100,6 +122,15 @@ pub fn parseWithDiag(args: []const [:0]const u8, diag: *Diag) Error!Options {
 
             if (verboseCount(name)) |n| {
                 o.verbose +|= n; // saturating: -v, -vv, ... and --verbose all add up
+            } else if (std.mem.eql(u8, tok, "--airspyhf")) {
+                request_airspy = true;
+                radio_flag = name;
+            } else if (std.mem.eql(u8, name, "--serial")) {
+                const v = try value(args, &i, inline_val, diag);
+                const digits = if (std.ascii.startsWithIgnoreCase(v, "0x")) v[2..] else v;
+                o.serial = std.fmt.parseInt(u64, digits, 16) catch return error.BadSerial;
+                if (o.serial == 0) return error.BadSerial;
+                radio_flag = name;
             } else if (std.mem.eql(u8, name, "--source")) {
                 source_path = try value(args, &i, inline_val, diag);
             } else if (std.mem.eql(u8, name, "--remote")) {
@@ -111,6 +142,7 @@ pub fn parseWithDiag(args: []const [:0]const u8, diag: *Diag) Error!Options {
                 explicit_bw = true;
                 o.bw_hz = try parseFreq(try value(args, &i, inline_val, diag));
             } else if (std.mem.eql(u8, name, "--rate")) {
+                o.explicit_rate = true;
                 o.rate_hz = try parseFreq(try value(args, &i, inline_val, diag));
             } else if (std.mem.eql(u8, name, "--audio-rate")) {
                 o.audio_rate_hz = try parseFreq(try value(args, &i, inline_val, diag));
@@ -136,6 +168,7 @@ pub fn parseWithDiag(args: []const [:0]const u8, diag: *Diag) Error!Options {
             } else if (std.mem.eql(u8, name, "--gain")) {
                 const v = try value(args, &i, inline_val, diag);
                 o.gain = if (std.mem.eql(u8, v, "auto")) null else std.fmt.parseFloat(f32, v) catch return error.BadGain;
+                o.manual_gain = o.gain != null;
                 radio_flag = name;
             } else if (std.mem.eql(u8, name, "--device")) {
                 o.device = std.fmt.parseInt(u32, try value(args, &i, inline_val, diag), 10) catch return error.BadDevice;
@@ -177,6 +210,9 @@ pub fn parseWithDiag(args: []const [:0]const u8, diag: *Diag) Error!Options {
 
     // Radio-only knobs (gain/ppm/device/remote) make no sense for a file source.
     if (o.input == .file and radio_flag != null) return error.RadioFlagWithFile;
+
+    if (o.device != null and o.serial != null) return error.ConflictingSelectors;
+    if (request_airspy or o.serial != null) try o.selectAirspy();
 
     if (command == .rec and o.out == null) return error.MissingOutput;
     return o;
@@ -271,8 +307,11 @@ pub fn errorText(err: Error) []const u8 {
         error.BadDeemph => "invalid --deemph (expected a time constant like 120us, or off)",
         error.BadGain => "invalid --gain",
         error.BadDevice => "invalid --device (expected an integer index)",
+        error.BadSerial => "invalid --serial (expected a nonzero hexadecimal Airspy HF+ serial number)",
+        error.ConflictingSelectors => "choose one receiver selector: --device or --serial",
+        error.AirspyFlags => "Airspy HF+ requires local USB, automatic gain and device calibration",
         error.BadPpm => "invalid --ppm (expected an integer)",
-        error.RadioFlagWithFile => "radio-only flag (--gain/--ppm/--device/--remote) used with a file source",
+        error.RadioFlagWithFile => "radio-only option used with a file source",
         error.MissingOutput => "rec requires -o <file.wav>",
         error.LowTuneFreq => "tune frequency too low. Frequencies are in Hz; add a k/M/G suffix (e.g. 89.9M)",
         error.BadScanSeconds => "invalid --scan-seconds (expected an integer 1–300)",
@@ -503,4 +542,46 @@ test "error cases" {
     try testing.expectError(error.UnknownFlag, parse(&[_][:0]const u8{ "rtl-sca", "scan", "89.9M", "--nope" }));
     try testing.expectError(error.MissingValue, parse(&[_][:0]const u8{ "rtl-sca", "scan", "89.9M", "--sub" }));
     try testing.expectError(error.NoInput, parse(&[_][:0]const u8{ "rtl-sca", "scan" }));
+}
+
+test "Airspy USB defaults and explicit rate are independent of flag order" {
+    const opts = try parse(&.{ "rtl-sca", "scan", "104.3M", "--airspyhf", "--serial", "0x1234abcd" });
+    try testing.expect(opts.usb == .airspyhf and opts.gain == null);
+    try testing.expectEqual(@as(u32, 768_000), opts.rate_hz);
+    try testing.expectEqual(@as(?u64, 0x1234abcd), opts.serial);
+    const override = try parse(&.{ "rtl-sca", "play", "--rate", "384k", "--gain", "auto", "--airspyhf", "104.3M" });
+    try testing.expectEqual(@as(u32, 384_000), override.rate_hz);
+}
+
+test "Airspy rejects ambiguous sources and RTL-specific controls" {
+    for ([_][:0]const u8{ "--remote=localhost", "--gain=0", "--ppm=1" }) |arg| {
+        try testing.expectError(error.AirspyFlags, parse(&.{ "rtl-sca", "scan", arg, "--airspyhf", "104.3M" }));
+    }
+    try testing.expectError(error.BadSerial, parse(&.{ "rtl-sca", "scan", "--airspyhf", "--serial=nope", "104.3M" }));
+    const by_serial = try parse(&.{ "rtl-sca", "scan", "--serial=abcd", "104.3M" });
+    try testing.expectEqual(UsbFamily.airspyhf, by_serial.usb);
+    try testing.expectError(error.RadioFlagWithFile, parse(&.{ "rtl-sca", "scan", "--airspyhf", "samples.cu8" }));
+}
+
+test "auto-selected HF+ resolves defaults before DSP setup" {
+    var opts = try parse(&.{ "rtl-sca", "scan", "104.3M" });
+    try testing.expectEqual(UsbFamily.auto, opts.usb);
+    try opts.selectAirspy();
+    try testing.expectEqual(@as(u32, 768_000), opts.rate_hz);
+    try testing.expect(opts.gain == null);
+    var custom = try parse(&.{ "rtl-sca", "rec", "104.3M", "--rate=384k", "-o", "-" });
+    try custom.selectAirspy();
+    try testing.expectEqual(@as(u32, 384_000), custom.rate_hz);
+    var manual = try parse(&.{ "rtl-sca", "scan", "104.3M", "--gain=0" });
+    try testing.expectError(error.AirspyFlags, manual.selectAirspy());
+}
+
+test "device index selects within the receiver family and conflicts with serial" {
+    const auto = try parse(&.{ "rtl-sca", "scan", "--device=0", "104.3M" });
+    try testing.expectEqual(UsbFamily.auto, auto.usb);
+    try testing.expectEqual(@as(?u32, 0), auto.device);
+    const hf = try parse(&.{ "rtl-sca", "play", "--device=1", "--airspyhf", "104.3M" });
+    try testing.expectEqual(UsbFamily.airspyhf, hf.usb);
+    try testing.expectEqual(@as(?u32, 1), hf.device);
+    try testing.expectError(error.ConflictingSelectors, parse(&.{ "rtl-sca", "scan", "--serial=abcd", "--device=0", "104.3M" }));
 }

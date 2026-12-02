@@ -1,7 +1,7 @@
 # rtl-sca
 
 A command-line tool to detect, demodulate, and play back FM broadcast **subcarriers**
-(SCA) from an RTL-SDR. Written in Zig.
+(SCA) from an RTL-SDR or Airspy HF+. Written in Zig.
 
 FM broadcast MPX contains the audible stereo program from 0–53 kHz and may also carry
 narrowband audio subcarriers at **67 kHz** or **92 kHz** for services such as radio
@@ -24,7 +24,10 @@ a selected FM/AM subcarrier, and plays or records the result.
   - Found on the default search path on Linux; via `brew --prefix` on macOS.
 - libc. Live playback uses [miniaudio](https://miniaud.io), fetched through
   `build.zig.zon`. macOS also links CoreAudio and AudioToolbox.
-- An **RTL-SDR dongle** for local live input. For a remote radio, run
+- For **Airspy HF+ USB input**, install `airspyhf` (Homebrew) or `libairspyhf-dev`
+  (Debian / Raspberry Pi OS). Native builds enable HF+ support when `pkg-config`
+  finds `libairspyhf`. Use `-Dairspyhf=true` or `false` to override detection.
+- An **RTL-SDR or Airspy HF+** for local live input. For a remote radio, run
   `rtl_tcp -a 0.0.0.0 -f <freq> -s 1024000` on its host and pass `--remote`.
 
 ## Build
@@ -41,15 +44,18 @@ zig build run -- scan 89.9M
 rtl-sca <command> <input> [flags]
 ```
 
-`<input>` is a frequency (`89.9M`, `89900000`) or an IQ file path. Frequency input uses
-the local dongle by default; `--remote` selects an `rtl_tcp` server. Live commands run
-until Ctrl-C, which finalizes the WAV.
+`<input>` is a frequency (`89.9M`, `89900000`) or an IQ file path. Frequency input detects the attached USB receiver family. If both RTL-SDR and Airspy HF+
+are connected, use `--device 0` for RTL-SDR or `--airspyhf` for HF+.
+With two HF+ receivers, `--device 1` selects the second one. Add `--airspyhf` if RTL-SDRs are also connected.
+Use `--remote` for an `rtl_tcp` server. Live commands run
+until Ctrl-C. For `rec`, Ctrl-C finalizes the WAV.
 
 ```sh
 rtl-sca scan 89.9M                                      # survey a station's MPX for subcarriers
 rtl-sca play 89.9M --sub 67k                            # demodulate the 67 kHz SCA live
 rtl-sca rec  89.9M --sub 67k -o out.wav                 # record the SCA to a WAV
 rtl-sca play 89.9M --sub 0                              # main mono program (a quick front-end check)
+rtl-sca play 104.3M --airspyhf --sub 67k                # select HF+ on a host with both families
 rtl-sca scan capture.cu8                                # survey a recorded IQ file
 rtl-sca play 89.9M --remote raspberrypi.local --sub 67k # drive a remote radio over rtl_tcp
 ```
@@ -60,8 +66,11 @@ rtl-sca play 89.9M --remote raspberrypi.local --sub 67k # drive a remote radio o
 | `--bw HZ` | main audio bandwidth or subcarrier slot width | `15k` with `--sub 0`, otherwise `8k` |
 | `--mod MODE` | `fm` \| `am-env` \| `am-coherent` | `fm` |
 | `--deemph TAU` | de-emphasis time constant (`150us`, `75us`, `off`, …) | `75us` with `--sub 0`, otherwise `150us` |
+| `--airspyhf` | select local Airspy HF+ when both families are attached | auto-detect |
+| `--device N` | zero-based receiver index within the selected family | first receiver |
+| `--serial HEX` | select an HF+ directly by hexadecimal serial number | first available |
 | `--remote H[:PORT]` | tune over an `rtl_tcp` server (IP or hostname) | — |
-| `--gain DB` \| `auto` | tuner gain in dB, or `auto` for AGC (radio only) | `0` |
+| `--gain DB` \| `auto` | tuner gain in dB, or `auto` for AGC (radio only) | `auto` for HF+, `0` for RTL-SDR |
 | `--scan-seconds N` | `scan` integration window (longer catches fading SCAs) | `4` |
 | `--deviation HZ` | peak FM deviation used to scale `--sub 0` (`5k` for narrowband FM) | `75k` |
 | `-o FILE` | output WAV path (`rec`); `-` streams to stdout | — |

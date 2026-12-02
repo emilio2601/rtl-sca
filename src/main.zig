@@ -24,10 +24,12 @@ const usage =
     \\  rec    demodulate a subcarrier and write a WAV
     \\
     \\input (positional, required):
-    \\  a frequency (89.9M, 89900000)  -> tune a radio
+    \\  a frequency (89.9M, 89900000)  -> auto-select local USB receiver family
     \\  a file path  (capture.cu8)     -> read recorded IQ
     \\
     \\flags:
+    \\  --airspyhf        select Airspy HF+ when both USB receiver families are attached
+    \\  --serial HEX      choose an Airspy HF+ by serial number (default: first available)
     \\  --source PATH     explicit file source (overrides the positional)
     \\  --remote HOST[:PORT]  tune <input> over an rtl_tcp server (IP or hostname; port defaults to 1234)
     \\  --sub HZ          subcarrier center: 67k, 92k, ...; 0 = main channel (default 67k)
@@ -39,13 +41,13 @@ const usage =
     \\                      am-coherent  synchronous AM; suppressed-carrier DSB-SC
     \\  --deemph TAU      de-emphasis time constant, e.g. 120us; off=none
     \\                    (default 75us for --sub 0, 150us for SCA; use 50us for EU broadcast FM)
-    \\  --rate HZ         RTL sample rate (default 1.024M)
+    \\  --rate HZ         IQ sample rate (default 1.024M for RTL-SDR, 768k for Airspy HF+)
     \\  --audio-rate HZ   audio output rate (default 48k; e.g. 16k for small files)
     \\  --deviation HZ    peak FM deviation used to scale --sub 0 (default 75k;
     \\                    use ~5k for narrowband FM such as weather radio)
     \\  --scan-seconds N  scan integration window, seconds (default 4; longer finds fading SCAs)
-    \\  --gain DB|auto    tuner gain in dB, or 'auto' for AGC (default 0)
-    \\  --device N        USB dongle index (default 0)
+    \\  --gain DB|auto    tuner gain in dB, or 'auto' (default auto for HF+, 0 for RTL-SDR)
+    \\  --device N        zero-based USB index; with both families attached, add --airspyhf for HF+
     \\  --ppm N           crystal frequency correction, ppm (default 0)
     \\  -o FILE           output WAV path (rec); - streams the WAV to stdout
     \\  -v, -vv           diagnostics to stderr:
@@ -83,7 +85,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     var diag: cli.Diag = .{};
-    const opts = cli.parseWithDiag(args, &diag) catch |err| {
+    var opts = cli.parseWithDiag(args, &diag) catch |err| {
         try w.writeAll("rtl-sca: ");
         try cli.reportError(w, err, diag);
         try w.writeAll("\n\n");
@@ -92,14 +94,28 @@ pub fn main(init: std.process.Init) !void {
         std.process.exit(2);
     };
 
+    if (opts.input == .freq and opts.remote == null and opts.usb == .auto) {
+        const family = source_mod.detectUsb(opts.device != null) catch |err| reportRun(w, err, opts);
+        if (family == .airspyhf) {
+            opts.selectAirspy() catch |err| reportRun(w, err, opts);
+        } else opts.usb = family;
+    }
+    if (opts.usb == .airspyhf) {
+        if (!build_options.airspyhf) reportRun(w, error.AirspyDisabled, opts);
+        if (opts.device) |index| {
+            opts.serial = source_mod.AirspySource.serialAt(init.gpa, index) catch |err| reportRun(w, err, opts);
+        }
+    }
+    var input: InputSource = .{};
+    defer if (input.active) |source| source.close(init.io);
     switch (opts.command) {
-        .rec => try runRec(init, w, opts),
-        .play => try runPlay(init, w, opts),
-        .scan => try runScan(init, w, opts),
+        .rec => try runRec(init, w, opts, &input),
+        .play => try runPlay(init, w, opts, &input),
+        .scan => try runScan(init, w, opts, &input),
     }
 }
 
-fn runRec(init: std.process.Init, w: *Io.Writer, opts: cli.Options) !void {
+fn runRec(init: std.process.Init, w: *Io.Writer, opts: cli.Options, input: *InputSource) !void {
     const out_path = opts.out.?; // cli.parse guarantees rec has -o
     const dest = if (std.mem.eql(u8, out_path, "-")) "stdout" else out_path;
 
@@ -114,13 +130,12 @@ fn runRec(init: std.process.Init, w: *Io.Writer, opts: cli.Options) !void {
     var wbuf: [1 << 16]u8 = undefined;
     wsink.init(init.io, out_path, &wbuf, p.fs_audio) catch |err| reportRun(w, err, opts);
 
-    var running = Running.init(true);
-    installSigint(&running); // Ctrl-C finalizes a live recording cleanly
-    driveSource(&p, init, w, opts, .{ .wav = &wsink }, &running) catch |err| reportRun(w, err, opts);
+    installSigint(&input.running); // Ctrl-C finalizes a live recording cleanly
+    driveSource(&p, init, w, opts, input, .{ .wav = &wsink }) catch |err| reportRun(w, err, opts);
     try w.print("wrote {s}\n", .{dest});
 }
 
-fn runPlay(init: std.process.Init, w: *Io.Writer, opts: cli.Options) !void {
+fn runPlay(init: std.process.Init, w: *Io.Writer, opts: cli.Options, input: *InputSource) !void {
     // Live playback: unless the user pinned --audio-rate, target the device's
     // native rate so our resampler owns the conversion, not miniaudio's mixer.
     var o = opts;
@@ -138,62 +153,66 @@ fn runPlay(init: std.process.Init, w: *Io.Writer, opts: cli.Options) !void {
 
     var ring_buf: [1 << 15]f32 = undefined; // ~0.7 s at 48 kHz
     var ring = ring_mod.Ring.init(&ring_buf);
-    var running = Running.init(true);
     var asink: sink_mod.AudioSink = undefined;
-    asink.init(&ring, &running, p.fs_audio) catch |err| reportRun(w, err, opts);
-    installSigint(&running);
+    asink.init(&ring, &input.running, p.fs_audio) catch |err| reportRun(w, err, opts);
+    installSigint(&input.running);
 
-    driveSource(&p, init, w, opts, .{ .audio = &asink }, &running) catch |err| reportRun(w, err, opts);
+    driveSource(&p, init, w, opts, input, .{ .audio = &asink }) catch |err| reportRun(w, err, opts);
 }
 
-/// Open the source selected by `opts` into caller-owned storage (file or rtl_tcp),
-/// returning a Source that points at it. Caller closes via `source.close(io)`.
-fn openSource(
-    io: std.Io,
-    gpa: std.mem.Allocator,
-    opts: cli.Options,
-    running: *const Running,
-    fsrc: *source_mod.FileSource,
-    rsrc: *source_mod.RtlTcpSource,
-    usrc: *source_mod.UsbSource,
-    reader_buf: []u8,
-) !source_mod.Source {
-    if (opts.remote) |host_port| {
-        const freq = switch (opts.input) {
-            .freq => |f| f,
-            .file => return error.RtlTcpNeedsFreq,
+// Stream readers and USB callbacks retain pointers into this storage.
+const InputSource = struct {
+    storage: union {
+        file: source_mod.FileSource,
+        rtltcp: source_mod.RtlTcpSource,
+        usb: source_mod.UsbSource,
+        airspy: source_mod.AirspySource,
+    } = undefined,
+    reader_buf: [1 << 16]u8 = undefined,
+    active: ?source_mod.Source = null,
+    running: Running = .init(true),
+
+    fn open(self: *InputSource, io: Io, gpa: std.mem.Allocator, opts: cli.Options) !source_mod.Source {
+        if (opts.remote) |host_port| {
+            self.storage = .{ .rtltcp = undefined };
+            try self.storage.rtltcp.init(io, host_port, opts.input.freq, opts.rate_hz, opts.gain, opts.ppm, &self.reader_buf);
+            self.active = .{ .rtltcp = &self.storage.rtltcp };
+            return self.active.?;
+        }
+        self.active = switch (opts.input) {
+            .file => |path| blk: {
+                self.storage = .{ .file = undefined };
+                try self.storage.file.init(io, path, &self.reader_buf);
+                break :blk .{ .file = &self.storage.file };
+            },
+            .freq => |freq| blk: {
+                if (opts.usb == .airspyhf) {
+                    if (!build_options.airspyhf) unreachable;
+                    self.storage = .{ .airspy = undefined };
+                    try self.storage.airspy.init(gpa, &self.running, opts.serial, freq, opts.rate_hz);
+                    break :blk .{ .airspy = &self.storage.airspy };
+                }
+                self.storage = .{ .usb = undefined };
+                try self.storage.usb.init(gpa, &self.running, opts.device orelse 0, freq, opts.rate_hz, opts.gain, opts.ppm);
+                break :blk .{ .usb = &self.storage.usb };
+            },
         };
-        try rsrc.init(io, host_port, freq, opts.rate_hz, opts.gain, opts.ppm, reader_buf);
-        return .{ .rtltcp = rsrc };
+        return self.active.?;
     }
-    return switch (opts.input) {
-        .file => |path| blk: {
-            try fsrc.init(io, path, reader_buf);
-            break :blk .{ .file = fsrc };
-        },
-        .freq => |freq| blk: {
-            try usrc.init(gpa, running, opts.device, freq, opts.rate_hz, opts.gain, opts.ppm);
-            break :blk .{ .usb = usrc };
-        },
-    };
-}
+};
 
-fn driveSource(p: *pipeline.Pipeline, init: std.process.Init, w: *Io.Writer, opts: cli.Options, sink: sink_mod.Sink, running: *Running) !void {
-    var fsrc: source_mod.FileSource = undefined;
-    var rsrc: source_mod.RtlTcpSource = undefined;
-    var usrc: source_mod.UsbSource = undefined;
-    const source = try openSource(init.io, init.gpa, opts, running, &fsrc, &rsrc, &usrc, p.reader_buf);
-    defer source.close(init.io);
+fn driveSource(p: *pipeline.Pipeline, init: std.process.Init, w: *Io.Writer, opts: cli.Options, input: *InputSource, sink: sink_mod.Sink) !void {
+    const source = try input.open(init.io, init.gpa, opts);
     const dbg: ?pipeline.Pipeline.Debug = if (opts.verbose > 0)
         .{ .w = w, .periodic = opts.verbose >= 2 }
     else
         null;
-    try p.run(init.io, source, sink, running, w, dbg);
+    try p.run(init.io, source, sink, &input.running, w, dbg);
 }
 
 const scan_read_bytes = 1 << 18;
 
-fn runScan(init: std.process.Init, w: *Io.Writer, opts: cli.Options) !void {
+fn runScan(init: std.process.Init, w: *Io.Writer, opts: cli.Options, input: *InputSource) !void {
     const io = init.io;
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
@@ -222,26 +241,20 @@ fn runScan(init: std.process.Init, w: *Io.Writer, opts: cli.Options) !void {
     const mpx = try a.alloc(f32, cap);
     const block = try a.alloc(u8, scan_read_bytes);
     const iq = try a.alloc(complex.C32, max_iq);
-    const reader_buf = try a.alloc(u8, 1 << 16);
     const mpx_tmp = try a.alloc(f32, fe.outCap(max_iq));
 
-    var running = Running.init(true);
-    installSigint(&running);
+    installSigint(&input.running);
 
-    var fsrc: source_mod.FileSource = undefined;
-    var rsrc: source_mod.RtlTcpSource = undefined;
-    var usrc: source_mod.UsbSource = undefined;
-    const source = openSource(io, init.gpa, opts, &running, &fsrc, &rsrc, &usrc, reader_buf) catch |err| reportRun(w, err, opts);
-    defer source.close(io);
+    const source = input.open(io, init.gpa, opts) catch |err| reportRun(w, err, opts);
 
     // Flush the tune-in window on a live source: the first ~1.5 s after (re)tuning
     // is the *previous* station bleeding through the rtl_tcp buffer (it has no
     // flush-on-retune command) plus tuner settling. Discard it so the PSD isn't
     // contaminated — a fresh connection's buffer is well under this.
     if (source.isLive()) {
-        const flush_bytes: usize = 2 * @as(usize, @intFromFloat(1.5 * @as(f64, @floatFromInt(opts.rate_hz))));
+        const flush_bytes: usize = source.format().bytesPerSample() * @as(usize, @intFromFloat(1.5 * @as(f64, @floatFromInt(opts.rate_hz))));
         var flushed: usize = 0;
-        while (running.load(.monotonic) and flushed < flush_bytes) {
+        while (input.running.load(.monotonic) and flushed < flush_bytes) {
             const nb = source.read(block) catch |err| reportRun(w, err, opts);
             if (nb == 0) break;
             flushed += nb;
@@ -249,13 +262,10 @@ fn runScan(init: std.process.Init, w: *Io.Writer, opts: cli.Options) !void {
     }
 
     var filled: usize = 0;
-    while (running.load(.monotonic) and filled < cap) {
+    while (input.running.load(.monotonic) and filled < cap) {
         const nb = source.read(block) catch |err| reportRun(w, err, opts);
         if (nb == 0) break;
-        const niq = switch (source.format()) {
-            .cu8 => complex.unpackCu8(block[0..nb], iq),
-            .cs16 => complex.unpackCs16(block[0..nb], iq),
-        };
+        const niq = source.format().unpack(block[0..nb], iq);
         const n256 = fe.process(iq[0..niq], mpx_tmp);
         const take = @min(n256, cap - filled);
         @memcpy(mpx[filled .. filled + take], mpx_tmp[0..take]);
@@ -341,10 +351,22 @@ fn reportRun(w: *Io.Writer, err: anyerror, opts: cli.Options) noreturn {
     (switch (err) {
         error.RtlTcpNeedsFreq => w.writeAll("--remote needs a frequency as the input, not a file"),
         error.AudioInit, error.AudioStart => w.writeAll("could not open the audio output device"),
+        error.MixedReceivers => w.writeAll("found both RTL-SDR and Airspy HF+. Select --device 0 for RTL-SDR or --airspyhf for HF+"),
+        error.NoUsbReceiver => w.writeAll(if (build_options.airspyhf) "no accessible RTL-SDR or Airspy HF+ found on USB" else "no RTL-SDR found on USB (this build has RTL-SDR support only)"),
+        error.AirspyEnumeration => w.writeAll("could not enumerate Airspy HF+ USB devices"),
+        error.AirspyFlags => w.writeAll(cli.errorText(error.AirspyFlags)),
+        error.AirspyDisabled => w.writeAll("Airspy HF+ support requires a build with -Dairspyhf=true"),
+        error.AirspyOpen => if (opts.serial) |sn| w.print("could not open Airspy HF+ serial {x} (check USB access and exclusive use)", .{sn}) else w.writeAll("could not open an Airspy HF+ (check USB access and exclusive use)"),
+        error.AirspyIndex => w.print("no Airspy HF+ at device index {d} (indices start at 0)", .{opts.device.?}),
+        error.AirspyRates => w.writeAll("could not query Airspy HF+ sample rates"),
+        error.AirspyRate => w.print("Airspy HF+ cannot use the requested rate of {d} Hz", .{opts.rate_hz}),
+        error.AirspyTune => w.print("could not tune Airspy HF+ to {d} Hz", .{opts.input.freq}),
+        error.AirspyStart => w.writeAll("could not start Airspy HF+ USB streaming"),
+        error.AirspyRead => w.writeAll("Airspy HF+ USB stream stopped"),
         error.UsbThread => w.writeAll("could not start the RTL-SDR reader thread"),
-        error.UsbOpen => w.print("could not open RTL-SDR device {d}", .{opts.device}),
-        error.UsbConfig => w.print("could not configure RTL-SDR device {d} (rate/freq/gain)", .{opts.device}),
-        error.UsbRead => w.print("RTL-SDR read failed (device {d})", .{opts.device}),
+        error.UsbOpen => w.print("could not open RTL-SDR device {d}", .{opts.device orelse 0}),
+        error.UsbConfig => w.print("could not configure RTL-SDR device {d} (rate/freq/gain)", .{opts.device orelse 0}),
+        error.UsbRead => w.print("RTL-SDR read failed (device {d})", .{opts.device orelse 0}),
         error.ReadFailed => if (opts.remote) |r|
             w.print("lost the rtl_tcp stream from {s}", .{r})
         else
@@ -411,7 +433,10 @@ fn printSource(w: *Io.Writer, opts: cli.Options) !void {
     } else switch (opts.input) {
         .file => |path| try w.writeAll(path),
         .freq => {
-            try w.print("{d} MHz · dongle {d}", .{ freqMhz(opts), opts.device });
+            if (opts.usb == .airspyhf) {
+                try w.print("{d} MHz · Airspy HF+", .{freqMhz(opts)});
+                if (opts.serial) |sn| try w.print(" {x}", .{sn});
+            } else try w.print("{d} MHz · dongle {d}", .{ freqMhz(opts), opts.device orelse 0 });
             try printRadioParams(w, opts);
         },
     }

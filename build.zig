@@ -15,7 +15,35 @@ pub fn build(b: *std.Build) void {
     // as `@import("build_options").version` (for `--version`).
     const build_options = b.addOptions();
     build_options.addOption([]const u8, "version", @import("build.zig.zon").version);
+    const airspyhf = b.option(bool, "airspyhf", "Enable Airspy HF+ USB input (native default: detect libairspyhf via pkg-config)") orelse detect: {
+        if (!target.query.isNative()) break :detect false;
+        var code: u8 = undefined;
+        _ = b.runAllowFail(&.{ "pkg-config", "--exists", "libairspyhf" }, &code, .ignore) catch break :detect false;
+        break :detect true;
+    };
+    build_options.addOption(bool, "airspyhf", airspyhf);
     root_mod.addOptions("build_options", build_options);
+
+    if (airspyhf) {
+        const hf = b.addTranslateC(.{
+            .root_source_file = b.path("c/airspyhf.h"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        if (target.result.os.tag == .macos) {
+            var code: u8 = undefined;
+            if (b.runAllowFail(&.{ "brew", "--prefix", "airspyhf" }, &code, .ignore)) |out| {
+                const prefix = std.mem.trim(u8, out, " \t\r\n");
+                hf.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "include" }) });
+                root_mod.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
+            } else |_| {}
+        } else {
+            hf.addIncludePath(.{ .cwd_relative = "/usr/local/include" });
+        }
+        root_mod.addImport("airspyhf", hf.createModule());
+        root_mod.linkSystemLibrary("airspyhf", .{});
+    }
 
     // Audio: a small C shim over miniaudio (fetched via build.zig.zon, not vendored).
     // Zig sees only the clean shim API — translate-c on the shim header, never

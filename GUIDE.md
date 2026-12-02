@@ -38,15 +38,21 @@ the flag list.
 
 `<input>` is a frequency or an IQ file path:
 
-- **Local RTL-SDR** (default): pass a frequency (`89.9M`, `89900000`). `--device N`
-  selects a dongle.
+- **Local USB** detects the receiver family for frequency inputs such as `rtl-sca scan 104.3M`.
+  With only RTL-SDRs, it uses device 0. With only Airspy HF+ receivers, it opens the first available HF+.
+  With both families connected, select an RTL-SDR with `--device N` or an HF+ with `--airspyhf`.
+  `--device 1` selects the second HF+ on an HF+-only host. With both families present,
+  use `--airspyhf --device 1` for the second HF+. Indices follow USB enumeration order,
+  which can change on reconnect. Use `--serial HEX` for a stable HF+ selection. Run the
+  command on the host with the USB device attached and available for exclusive use.
+  The HF+ uses receiver-controlled gain and its own oscillator calibration.
 - **`rtl_tcp` server**: add `--remote host[:port]` to a frequency input. The port
   defaults to `1234`; hostnames use OS resolution. Start the server with
   `rtl_tcp -a 0.0.0.0 -f <freq> -s 1024000`. `rtl_tcp` accepts one client at a time.
 - **Recorded IQ file**: pass a path such as `capture.cu8` or `capture.cs16`.
   `--source PATH` forces file interpretation when a path looks like a frequency.
 
-Radio-only flags (`--gain`, `--ppm`, `--device`, `--remote`) are an error with a file
+Radio-only flags (`--airspyhf`, `--serial`, `--gain`, `--ppm`, `--device`, `--remote`) are an error with a file
 source.
 
 ## Subcarriers & bandwidth
@@ -84,7 +90,7 @@ source.
 
 - **`--audio-rate HZ`** sets the output sample rate. Live `play` defaults to the audio
   device's native rate; `rec` and file input default to 48 kHz.
-- **`--rate HZ`** sets the RTL-SDR or recording IQ rate (default `1.024M`).
+- **`--rate HZ`** sets the IQ rate. The default is `768k` for the HF+ and `1.024M` for RTL-SDR or recording input. An HF+ rate must be supported by both the receiver and the DSP.
 - **`-o FILE`** sets the `rec` output path. **`-o -`** streams a WAV with an
   unknown-length header to stdout.
 - **Streams:** diagnostics go to **stderr**. The `scan` table and `rec -o -` WAV go to
@@ -124,7 +130,7 @@ the current interval; stream totals remain cumulative.
 
 ### Gain & overload
 
-Manual gain defaults to **0 dB**. Increase `--gain DB` for weak subcarriers. For an
+RTL-SDR gain defaults to **0 dB**. Increase `--gain DB` for weak subcarriers. For an
 overloaded station, reduce it until `-v` reports input clipping near zero. Input dBFS
 pins at `0.0` when any sample rails, so use **input clip %** to judge overload.
 `--gain auto` enables the RTL tuner's AGC, which can pump with signal level and make

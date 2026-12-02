@@ -15,7 +15,51 @@ pub const StreamStats = struct {
     ring_high_water: usize,
 };
 
-pub const Format = enum { cu8, cs16 };
+const complex = @import("complex.zig");
+const cli = @import("cli.zig");
+const UsbFamily = cli.UsbFamily;
+const has_airspy = @import("build_options").airspyhf;
+pub const AirspySource = if (has_airspy) @import("airspy_usb.zig").AirspySource else void;
+
+pub fn detectUsb(indexed: bool) !UsbFamily {
+    const rtl_count = rtlsdr.rtlsdr_get_device_count();
+    const hf_count = if (has_airspy) @import("airspyhf").airspyhf_list_devices(null, 0) else 0;
+    if (hf_count < 0) return error.AirspyEnumeration;
+    return familyFromCounts(rtl_count, @intCast(hf_count), indexed);
+}
+
+fn familyFromCounts(rtl: u32, hf: u32, indexed: bool) !UsbFamily {
+    if (rtl > 0 and hf > 0 and !indexed) return error.MixedReceivers;
+    if (rtl > 0) return .rtl;
+    if (hf > 0) return .airspyhf;
+    return error.NoUsbReceiver;
+}
+
+pub const Format = enum {
+    cu8,
+    cs16,
+    cf32,
+
+    pub fn bytesPerSample(self: Format) usize {
+        return switch (self) {
+            .cu8 => 2,
+            .cs16 => 4,
+            .cf32 => @sizeOf(complex.C32),
+        };
+    }
+
+    pub fn unpack(self: Format, bytes: []const u8, iq: []complex.C32) usize {
+        return switch (self) {
+            .cu8 => complex.unpackCu8(bytes, iq),
+            .cs16 => complex.unpackCs16(bytes, iq),
+            .cf32 => blk: {
+                const n = bytes.len / @sizeOf(complex.C32);
+                @memcpy(std.mem.sliceAsBytes(iq[0..n]), bytes[0 .. n * @sizeOf(complex.C32)]);
+                break :blk n;
+            },
+        };
+    }
+};
 
 /// Reads raw interleaved IQ from a file in blocks. Constructed in place (the
 /// File.Reader must keep a stable address).
@@ -230,15 +274,6 @@ pub const UsbSource = struct {
         }
     }
 
-    pub fn stats(self: *const UsbSource) StreamStats {
-        return .{
-            .rx_bytes = self.ring.rx.load(.monotonic),
-            .dropped_bytes = self.ring.dropped.load(.monotonic),
-            .ring_capacity = self.ring_buf.len,
-            .ring_high_water = self.ring.high_water.load(.monotonic),
-        };
-    }
-
     pub fn close(self: *UsbSource, io: std.Io) void {
         _ = io; // USB teardown is internal to librtlsdr
         _ = rtlsdr.rtlsdr_cancel_async(self.dev); // unblocks the reader thread
@@ -248,18 +283,29 @@ pub const UsbSource = struct {
     }
 };
 
+fn ringStats(ring: *const ring_mod.ByteRing) StreamStats {
+    return .{
+        .rx_bytes = ring.rx.load(.monotonic),
+        .dropped_bytes = ring.dropped.load(.monotonic),
+        .ring_capacity = ring.buf.len,
+        .ring_high_water = ring.high_water.load(.monotonic),
+    };
+}
+
 /// IQ input endpoint for the pipeline: a recorded file, an rtl_tcp server, or a
 /// local USB dongle.
 pub const Source = union(enum) {
     file: *FileSource,
     rtltcp: *RtlTcpSource,
     usb: *UsbSource,
+    airspy: *AirspySource,
 
     pub fn read(self: Source, bytes: []u8) !usize {
         return switch (self) {
             .file => |f| f.read(bytes),
             .rtltcp => |r| r.read(bytes),
             .usb => |u| u.read(bytes),
+            .airspy => |s| if (has_airspy) s.read(bytes) else unreachable,
         };
     }
     /// A live feed (radio/network) that can drop mid-stream, vs. a file that
@@ -273,6 +319,7 @@ pub const Source = union(enum) {
             .file => |f| f.format,
             .rtltcp => |r| r.format,
             .usb => |u| u.format,
+            .airspy => .cf32,
         };
     }
     pub fn close(self: Source, io: std.Io) void {
@@ -280,12 +327,14 @@ pub const Source = union(enum) {
             .file => |f| f.close(io),
             .rtltcp => |r| r.close(io),
             .usb => |u| u.close(io),
+            .airspy => |s| if (has_airspy) s.close() else unreachable,
         }
     }
     /// Live streaming counters, or null for sources that can't drop (files).
     pub fn stats(self: Source) ?StreamStats {
         return switch (self) {
-            .usb => |u| u.stats(),
+            .usb => |u| ringStats(&u.ring),
+            .airspy => |s| if (has_airspy) ringStats(&s.ring) else unreachable,
             else => null,
         };
     }
@@ -350,4 +399,21 @@ test "FileSource reads back written bytes and signals EOF" {
     }
     try testing.expectEqual(@as(usize, 10), total);
     try testing.expectEqualSlices(u8, &payload, &got);
+}
+
+test "native Airspy float IQ preserves sample order, sign and precision" {
+    const samples = [_]f32{ -0.000001, 0.875, 0.5, -0.75 };
+    var iq: [2]complex.C32 = undefined;
+    try testing.expectEqual(@as(usize, 2), Format.cf32.unpack(std.mem.sliceAsBytes(&samples), &iq));
+    try testing.expectEqual(complex.C32{ .re = samples[0], .im = samples[1] }, iq[0]);
+    try testing.expectEqual(complex.C32{ .re = samples[2], .im = samples[3] }, iq[1]);
+}
+
+test "automatic selection needs a family choice only for mixed USB hardware" {
+    try testing.expectEqual(UsbFamily.rtl, try familyFromCounts(2, 0, false));
+    try testing.expectEqual(UsbFamily.airspyhf, try familyFromCounts(0, 2, false));
+    try testing.expectError(error.MixedReceivers, familyFromCounts(1, 1, false));
+    try testing.expectEqual(UsbFamily.rtl, try familyFromCounts(2, 2, true));
+    try testing.expectEqual(UsbFamily.airspyhf, try familyFromCounts(0, 2, true));
+    try testing.expectError(error.NoUsbReceiver, familyFromCounts(0, 0, false));
 }
