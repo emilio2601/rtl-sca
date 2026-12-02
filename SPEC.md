@@ -251,9 +251,9 @@ Flags:
   or a name resolved through the OS (DNS, `/etc/hosts`, mDNS); the port defaults to
   rtl_tcp's `1234`.
 - `--sub` subcarrier center (`67k`, `92k`, arbitrary Hz). Default `67k`. `--sub 0`
-  selects the **main program channel** (use `--bw 15k --deemph 75us` with it).
-- `--bw` subcarrier channel bandwidth (default ~`8k`, SCA voice; `~15k` for the main
-  channel). Applies to file sources too.
+  selects the **main program channel** (defaults to 15 kHz audio bandwidth and 75 µs de-emphasis).
+- `--bw` sets the subcarrier slot width (default `8k`) or main-channel audio bandwidth
+  (default `15k`). Applies to file sources too.
 - `--mod` `fm` | `am-env` | `am-coherent` (default `fm`).
 - `--deemph` de-emphasis time constant — any value with an optional `us` suffix
   (e.g. `120us`), or `off` (tau = 0). Not a fixed set: it is just `tau` feeding

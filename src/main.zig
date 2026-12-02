@@ -32,13 +32,13 @@ const usage =
     \\  --remote HOST[:PORT]  tune <input> over an rtl_tcp server (IP or hostname; port defaults to 1234)
     \\  --sub HZ          subcarrier center: 67k, 92k, ...; 0 = main channel (default 67k)
     \\  --bw HZ           bandwidth to recover: audio for --sub 0, slot for a
-    \\                    subcarrier (e.g. 15k main, 8k SCA; default 8k)
+    \\                    subcarrier (default 15k for --sub 0, otherwise 8k)
     \\  --mod MODE        demodulator (default fm):
     \\                      fm           narrowband FM; most SCAs and the main channel
     \\                      am-env       envelope AM; carrier present
     \\                      am-coherent  synchronous AM; suppressed-carrier DSB-SC
     \\  --deemph TAU      de-emphasis time constant, e.g. 120us; off=none
-    \\                    (default 150us SCA; 75us US, 50us EU main channel)
+    \\                    (default 75us for --sub 0, 150us for SCA; use 50us for EU broadcast FM)
     \\  --rate HZ         RTL sample rate (default 1.024M)
     \\  --audio-rate HZ   audio output rate (default 48k; e.g. 16k for small files)
     \\  --deviation HZ    peak FM deviation used to scale --sub 0 (default 75k;
@@ -59,7 +59,7 @@ const usage =
     \\  rtl-sca play 89.9M --sub 67k --mod fm --deemph 150us
     \\  rtl-sca rec  89.9M --sub 67k -o gatewave.wav
     \\  rtl-sca play capture.cu8 --sub 86k --mod am-env --deemph off
-    \\  rtl-sca play 89.9M --sub 0 --bw 15k --deemph 75us   # main program audio
+    \\  rtl-sca play 89.9M --sub 0   # main program audio
     \\
 ;
 

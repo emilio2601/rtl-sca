@@ -61,12 +61,12 @@ source.
     A DSB-SC L−R signal occupying ±15 kHz needs
     `--bw 30k`.
   - For the **main channel** (`--sub 0`), `--bw` is the **audio width** directly
-    (`--bw 15k` → 15 kHz of mono audio).
+    and defaults to 15 kHz.
   - The `play`/`rec` startup line prints the recovered audio bandwidth
     (`slot 8 kHz (audio ≤4.0 kHz)`).
 - **Main channel (`--sub 0`)** recovers mono L+R audio without a second demodulation
   stage. Use it to verify reception before decoding a weak subcarrier:
-  `--bw 15k --deemph 75us`. Stereo decoding is out of scope.
+  `--sub 0`. Stereo decoding is out of scope.
 
 ## Demodulation
 
@@ -77,8 +77,8 @@ source.
   - `am-coherent`: synchronous AM via a Costas loop for **suppressed-carrier
     DSB-SC** (the 38 kHz L−R, some SCAs). See the lock notes below.
 - **`--deemph TAU`** sets the de-emphasis time constant. It accepts any number with
-  an optional `us` suffix, or `off`. Standard values: **`150us`** (SCA, the default),
-  **`75us`** (US main channel), **`50us`** (EU main channel).
+  an optional `us` suffix, or `off`. The default is **`75us`** for the main channel and **`150us`**
+  for subcarriers. Use **`50us`** for European broadcast FM.
 
 ## Output
 

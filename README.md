@@ -49,7 +49,7 @@ until Ctrl-C, which finalizes the WAV.
 rtl-sca scan 89.9M                                      # survey a station's MPX for subcarriers
 rtl-sca play 89.9M --sub 67k                            # demodulate the 67 kHz SCA live
 rtl-sca rec  89.9M --sub 67k -o out.wav                 # record the SCA to a WAV
-rtl-sca play 89.9M --sub 0 --bw 15k --deemph 75us       # main mono program (a quick front-end check)
+rtl-sca play 89.9M --sub 0                              # main mono program (a quick front-end check)
 rtl-sca scan capture.cu8                                # survey a recorded IQ file
 rtl-sca play 89.9M --remote raspberrypi.local --sub 67k # drive a remote radio over rtl_tcp
 ```
@@ -57,9 +57,9 @@ rtl-sca play 89.9M --remote raspberrypi.local --sub 67k # drive a remote radio o
 | flag | meaning | default |
 |------|---------|---------|
 | `--sub HZ` | subcarrier center (`67k`, `92k`, …); `0` = main channel | `67k` |
-| `--bw HZ` | bandwidth recovered (slot width for a subcarrier, ±bw/2 → audio) | `8k` |
+| `--bw HZ` | main audio bandwidth or subcarrier slot width | `15k` with `--sub 0`, otherwise `8k` |
 | `--mod MODE` | `fm` \| `am-env` \| `am-coherent` | `fm` |
-| `--deemph TAU` | de-emphasis time constant (`150us`, `75us`, `off`, …) | `150us` |
+| `--deemph TAU` | de-emphasis time constant (`150us`, `75us`, `off`, …) | `75us` with `--sub 0`, otherwise `150us` |
 | `--remote H[:PORT]` | tune over an `rtl_tcp` server (IP or hostname) | — |
 | `--gain DB` \| `auto` | tuner gain in dB, or `auto` for AGC (radio only) | `0` |
 | `--scan-seconds N` | `scan` integration window (longer catches fading SCAs) | `4` |

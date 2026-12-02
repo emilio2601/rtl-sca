@@ -81,6 +81,8 @@ pub fn parseWithDiag(args: []const [:0]const u8, diag: *Diag) Error!Options {
     var input_token: ?[]const u8 = null;
     var source_path: ?[]const u8 = null;
     var radio_flag: ?[]const u8 = null; // a radio-only flag seen, for file conflict check
+    var explicit_bw = false;
+    var explicit_deemph = false;
     var o = Options{ .command = command, .input = undefined };
 
     var i: usize = 2;
@@ -106,6 +108,7 @@ pub fn parseWithDiag(args: []const [:0]const u8, diag: *Diag) Error!Options {
             } else if (std.mem.eql(u8, name, "--sub")) {
                 o.sub_hz = try parseFreq(try value(args, &i, inline_val, diag));
             } else if (std.mem.eql(u8, name, "--bw")) {
+                explicit_bw = true;
                 o.bw_hz = try parseFreq(try value(args, &i, inline_val, diag));
             } else if (std.mem.eql(u8, name, "--rate")) {
                 o.rate_hz = try parseFreq(try value(args, &i, inline_val, diag));
@@ -121,6 +124,7 @@ pub fn parseWithDiag(args: []const [:0]const u8, diag: *Diag) Error!Options {
             } else if (std.mem.eql(u8, name, "--mod")) {
                 o.mod = parseMod(try value(args, &i, inline_val, diag)) orelse return error.BadMod;
             } else if (std.mem.eql(u8, name, "--deemph")) {
+                explicit_deemph = true;
                 o.deemph_us = parseDeemph(try value(args, &i, inline_val, diag)) catch return error.BadDeemph;
             } else if (std.mem.eql(u8, name, "--deviation")) {
                 const v = try value(args, &i, inline_val, diag);
@@ -148,6 +152,11 @@ pub fn parseWithDiag(args: []const [:0]const u8, diag: *Diag) Error!Options {
         } else {
             input_token = tok; // last positional wins
         }
+    }
+
+    if (o.sub_hz == 0) {
+        if (!explicit_bw) o.bw_hz = 15_000;
+        if (!explicit_deemph) o.deemph_us = 75;
     }
 
     // Resolve the input: explicit --source overrides; otherwise auto-detect the
@@ -315,12 +324,26 @@ test "scan with positional frequency" {
     try testing.expectEqual(@as(f64, 150), o.deemph_us); // default
 }
 
-test "main channel: --sub 0 with wider bandwidth" {
-    const args = [_][:0]const u8{ "rtl-sca", "play", "89.9M", "--sub", "0", "--bw", "15k", "--deemph", "75us" };
+test "main channel defaults to 15 kHz bandwidth and 75 us de-emphasis" {
+    const args = [_][:0]const u8{ "rtl-sca", "play", "89.9M", "--sub", "0" };
     const o = try parse(&args);
     try testing.expectEqual(@as(u32, 0), o.sub_hz);
     try testing.expectEqual(@as(u32, 15_000), o.bw_hz);
     try testing.expectEqual(@as(f64, 75), o.deemph_us);
+}
+
+test "main channel respects explicit bandwidth in either flag order" {
+    const before = [_][:0]const u8{ "rtl-sca", "play", "89.9M", "--bw", "8k", "--sub", "0" };
+    try testing.expectEqual(@as(u32, 8_000), (try parse(&before)).bw_hz);
+    const after = [_][:0]const u8{ "rtl-sca", "play", "89.9M", "--sub", "0", "--bw", "5k" };
+    try testing.expectEqual(@as(u32, 5_000), (try parse(&after)).bw_hz);
+}
+
+test "main channel respects explicit de-emphasis in either flag order" {
+    const before = [_][:0]const u8{ "rtl-sca", "play", "89.9M", "--deemph", "off", "--sub", "0" };
+    try testing.expectEqual(@as(f64, 0), (try parse(&before)).deemph_us);
+    const after = [_][:0]const u8{ "rtl-sca", "play", "89.9M", "--sub", "0", "--deemph", "50us" };
+    try testing.expectEqual(@as(f64, 50), (try parse(&after)).deemph_us);
 }
 
 test "deemph: arbitrary value, presets, and off share one path" {
